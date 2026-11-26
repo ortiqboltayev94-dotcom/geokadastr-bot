@@ -221,7 +221,7 @@ def generate_word_vedomost(gdf: gpd.GeoDataFrame, docx_path: str):
         row_cells[5].text = f"{skx:.2f}"
         row_cells[6].text = f"{dist:.2f}"
 
-    doc.add_paragraph("\nHujjat GeoKadastr Pro (@kadastr_geo_bot) tizimida avtomatik shakllantirildi.")
+    doc.add_paragraph("\nHujjat GeoKadastr Pro (@kadastrgeobot) tizimida avtomatik shakllantirildi.")
     doc.save(docx_path)
 
 
@@ -371,3 +371,117 @@ def geocode_text_address(query: str) -> tuple[float, float, str]:
     if not loc:
         raise ValueError("Manzil topilmadi.")
     return loc.latitude, loc.longitude, loc.address
+
+
+LAND_CATEGORY_UZ = {
+    "farmland": ("🌾 Qishloq xo'jaligi yerlari", "Haydaladigan ekin yeri (Sug'oriladigan / lalmi)"),
+    "orchard": ("🌾 Qishloq xo'jaligi yerlari", "Bog'dorchilik (ko'p yillik daraxtzor)"),
+    "vineyard": ("🌾 Qishloq xo'jaligi yerlari", "Uzumzor"),
+    "meadow": ("🌾 Qishloq xo'jaligi yerlari", "Yaylov va pichanzor"),
+    "farmyard": ("🌾 Qishloq xo'jaligi yerlari", "Qishloq xo'jaligi ishlab chiqarish hududi"),
+    "allotments": ("🌾 Qishloq xo'jaligi yerlari", "Tomorqa / bog'dorchilik uchastkasi"),
+    "residential": ("🏠 Aholi punktlari (Turar-joy)", "Turar-joy zonasi (Mahalla / uy-joy)"),
+    "apartments": ("🏠 Aholi punktlari (Turar-joy)", "Ko'p qavatli turar-joy binosi"),
+    "house": ("🏠 Aholi punktlari (Turar-joy)", "Yakka tartibdagi turar-joy (Hovli)"),
+    "detached": ("🏠 Aholi punktlari (Turar-joy)", "Yakka tartibdagi turar-joy"),
+    "commercial": ("🏢 Noturar-joy (Tijorat)", "Savdo, ofis va xizmat ko'rsatish hududi"),
+    "retail": ("🏢 Noturar-joy (Tijorat)", "Savdo va bozor hududi (Noturar)"),
+    "office": ("🏢 Noturar-joy (Tijorat)", "Ma'muriy / ofis binosi (Noturar)"),
+    "school": ("🏫 Ijtimoiy soha (Noturar)", "Ta'lim muassasasi (Maktab / bog'cha)"),
+    "kindergarten": ("🏫 Ijtimoiy soha (Noturar)", "Maktabgacha ta'lim muassasasi (Noturar)"),
+    "hospital": ("🏥 Ijtimoiy soha (Noturar)", "Tibbiyot muassasasi (Noturar)"),
+    "public": ("🏛 Davlat / Jamoat binosi (Noturar)", "Davlat yoki jamoat tashkiloti"),
+    "mosque": ("🕌 Diniy / Jamoat binosi (Noturar)", "Masjid / ziyoratgoh"),
+    "industrial": ("🏭 Sanoat va ishlab chiqarish (Noturar)", "Sanoat / omborxona zonasi"),
+    "warehouse": ("🏭 Sanoat va ishlab chiqarish (Noturar)", "Omborxona (Noturar)"),
+    "construction": ("🚧 Qurilish ostidagi yerlar", "Yangi qurilish maydoni"),
+    "forest": ("🌲 O'rmon fondi yerlari", "O'rmon va daraxtzorlar"),
+    "water": ("💧 Suv fondi yerlari", "Daryo, kanal, ariq yoki suv ombori"),
+    "park": ("🌳 Umumiy foydalanishdagi yerlar", "Istirohat bog'i / yashil hudud"),
+    "cemetery": ("🕌 Umumiy foydalanishdagi yerlar", "Qabriston hududi"),
+}
+
+
+def detect_land_category(lat: float, lon: float) -> dict:
+    """Hech qanday fayl yuklamasdan, jonli Overpass API orqali nuqtaning ma'muriy hududi va yer toifasini aniqlaydi."""
+    query = f"""
+    [out:json][timeout:12];
+    is_in({lat},{lon})->.a;
+    (
+      relation.a["boundary"="administrative"];
+      way(around:30,{lat},{lon})["landuse"];
+      relation(around:30,{lat},{lon})["landuse"];
+      way(around:15,{lat},{lon})["building"];
+      way(around:15,{lat},{lon})["amenity"];
+      way(around:30,{lat},{lon})["natural"="water"];
+      way(around:25,{lat},{lon})["waterway"];
+      way(around:30,{lat},{lon})["boundary"="protected_area"];
+    );
+    out tags;
+    """
+    admin_info = {}
+    main_category = None
+    sub_type = None
+    extra_notes = []
+
+    try:
+        r = requests.post("https://overpass-api.de/api/interpreter", data={"data": query}, timeout=12)
+        if r.status_code == 200:
+            for el in r.json().get("elements", []):
+                tags = el.get("tags", {})
+
+                if tags.get("boundary") == "administrative":
+                    lvl = str(tags.get("admin_level", ""))
+                    name = tags.get("name:uz") or tags.get("name")
+                    if name:
+                        if lvl == "4":
+                            admin_info["viloyat"] = name
+                        elif lvl == "6":
+                            admin_info["tuman"] = name
+                        elif lvl in ("8", "9", "10"):
+                            admin_info["mahalla"] = name
+
+                if tags.get("boundary") == "protected_area":
+                    p_name = tags.get("name:uz") or tags.get("name") or "Muhofaza hududi"
+                    extra_notes.append(f"🛡 Muhofaza zonasi: `{p_name}`")
+
+                if not main_category:
+                    key_val = (
+                        tags.get("landuse")
+                        or tags.get("building")
+                        or tags.get("amenity")
+                        or tags.get("natural")
+                    )
+                    if tags.get("waterway") and not key_val:
+                        key_val = "water"
+
+                    if key_val in LAND_CATEGORY_UZ:
+                        main_category, sub_type = LAND_CATEGORY_UZ[key_val]
+                        obj_name = tags.get("name:uz") or tags.get("name")
+                        if obj_name:
+                            sub_type = f"{sub_type} ({obj_name})"
+                    elif "building" in tags:
+                        b_val = tags.get("building")
+                        main_category = "🏘 Aholi punktlari / Qurilish hududi"
+                        sub_type = (
+                            "🏠 Turar-joy binosi"
+                            if b_val in ("yes", "residential", "house", "apartments", "detached")
+                            else f"🏢 Noturar-joy ({b_val})"
+                        )
+    except Exception:
+        pass
+
+    details = []
+    if "viloyat" in admin_info:
+        details.append(f"• 🇺🇿 Viloyat: `{admin_info['viloyat']}`")
+    if "tuman" in admin_info:
+        details.append(f"• 📍 Tuman: `{admin_info['tuman']}`")
+    if "mahalla" in admin_info:
+        details.append(f"• 🏘 Mahalla: `{admin_info['mahalla']}`")
+    details.extend([f"• {n}" for n in extra_notes])
+
+    return {
+        "category": main_category or "❓ Ochiq xaritada toifa belgilanmagan",
+        "sub_type": sub_type or "Aniqlanmadi (yangi o'zlashtirilgan yoki kadastrsiz hudud)",
+        "details": "\n".join(details)
+    }
