@@ -4,139 +4,125 @@ from datetime import date
 DB_PATH = "geokadastr.db"
 
 
-def init_db():
+def get_conn():
     conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    c.execute("""
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS users (
             user_id INTEGER PRIMARY KEY,
             full_name TEXT,
             username TEXT,
-            phone TEXT DEFAULT '',
-            lang TEXT DEFAULT '',
+            phone TEXT,
+            lang TEXT DEFAULT 'uz',
             is_vip INTEGER DEFAULT 0,
             daily_count INTEGER DEFAULT 0,
             last_date TEXT,
             total_requests INTEGER DEFAULT 0
         )
     """)
-    # Agar eski bazada phone ustuni bo'lmasa, avtomatik qo'shadi
-    try:
-        c.execute("ALTER TABLE users ADD COLUMN phone TEXT DEFAULT ''")
-    except sqlite3.OperationalError:
-        pass
     conn.commit()
+    return conn
+
+
+def init_db():
+    conn = get_conn()
     conn.close()
 
 
-def register_user(user_id: int, full_name: str, username: str):
-    conn = sqlite3.connect(DB_PATH)
+def register_user(user_id: int, full_name: str, username: str = None):
+    conn = get_conn()
     c = conn.cursor()
     today = str(date.today())
     c.execute("SELECT user_id FROM users WHERE user_id = ?", (user_id,))
     if not c.fetchone():
         c.execute(
             "INSERT INTO users (user_id, full_name, username, last_date) VALUES (?, ?, ?, ?)",
-            (user_id, full_name, username or "", today)
+            (user_id, full_name, username, today)
+        )
+    else:
+        c.execute(
+            "UPDATE users SET full_name = ?, username = ? WHERE user_id = ?",
+            (full_name, username, user_id)
         )
     conn.commit()
     conn.close()
 
 
 def get_user(user_id: int) -> dict:
-    conn = sqlite3.connect(DB_PATH)
+    conn = get_conn()
     c = conn.cursor()
-    c.execute("SELECT user_id, full_name, phone, lang, is_vip, daily_count, last_date, total_requests FROM users WHERE user_id = ?", (user_id,))
+    c.execute(
+        "SELECT user_id, full_name, phone, lang, is_vip, daily_count, last_date, total_requests FROM users WHERE user_id = ?",
+        (user_id,)
+    )
     row = c.fetchone()
     conn.close()
+    today = str(date.today())
     if not row:
-        return {"user_id": user_id, "full_name": "", "phone": "", "lang": "", "is_vip": 0, "daily_count": 0, "last_date": str(date.today()), "total_requests": 0}
+        register_user(user_id, "User")
+        return {
+            "user_id": user_id, "full_name": "User", "phone": None,
+            "lang": "uz", "is_vip": 0, "daily_count": 0,
+            "last_date": today, "total_requests": 0
+        }
+    daily_count = row[5] if row[6] == today else 0
     return {
-        "user_id": row[0], "full_name": row[1], "phone": row[2] or "",
-        "lang": row[3] or "", "is_vip": row[4], "daily_count": row[5],
-        "last_date": row[6], "total_requests": row[7]
+        "user_id": row[0], "full_name": row[1], "phone": row[2],
+        "lang": row[3] or "uz", "is_vip": row[4], "daily_count": daily_count,
+        "last_date": row[6] or today, "total_requests": row[7]
     }
 
 
-def set_language(user_id: int, lang: str):
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    c.execute("UPDATE users SET lang = ? WHERE user_id = ?", (lang, user_id))
+def set_lang(user_id: int, lang: str):
+    conn = get_conn()
+    conn.execute("UPDATE users SET lang = ? WHERE user_id = ?", (lang, user_id))
     conn.commit()
     conn.close()
 
 
 def set_phone(user_id: int, phone: str):
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    c.execute("UPDATE users SET phone = ? WHERE user_id = ?", (phone, user_id))
+    conn = get_conn()
+    conn.execute("UPDATE users SET phone = ? WHERE user_id = ?", (phone, user_id))
     conn.commit()
     conn.close()
 
 
-def set_vip(user_id: int, status: int = 1):
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    c.execute("UPDATE users SET is_vip = ? WHERE user_id = ?", (status, user_id))
+def set_vip(user_id: int, status: int):
+    conn = get_conn()
+    conn.execute("UPDATE users SET is_vip = ? WHERE user_id = ?", (status, user_id))
     conn.commit()
     conn.close()
 
 
-def check_and_increment_limit(user_id: int, free_limit: int = 5) -> tuple[bool, int]:
-    user = get_user(user_id)
+def increment_usage(user_id: int):
+    conn = get_conn()
     today = str(date.today())
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-
-    daily = user["daily_count"] if user["last_date"] == today else 0
-
-    if user["is_vip"] == 1:
-        c.execute(
-            "UPDATE users SET daily_count = ?, last_date = ?, total_requests = total_requests + 1 WHERE user_id = ?",
-            (daily + 1, today, user_id)
-        )
-        conn.commit()
-        conn.close()
-        return True, -1
-
-    if daily >= free_limit:
-        conn.close()
-        return False, 0
-
-    c.execute(
+    u = get_user(user_id)
+    new_daily = (u["daily_count"] + 1) if u["last_date"] == today else 1
+    conn.execute(
         "UPDATE users SET daily_count = ?, last_date = ?, total_requests = total_requests + 1 WHERE user_id = ?",
-        (daily + 1, today, user_id)
+        (new_daily, today, user_id)
     )
     conn.commit()
     conn.close()
-    return True, free_limit - (daily + 1)
 
 
 def get_stats() -> dict:
-    conn = sqlite3.connect(DB_PATH)
+    conn = get_conn()
     c = conn.cursor()
-    today = str(date.today())
-    c.execute("SELECT COUNT(*) FROM users")
-    total_users = c.fetchone()[0]
-    c.execute("SELECT COUNT(*) FROM users WHERE last_date = ?", (today,))
-    active_today = c.fetchone()[0]
-    c.execute("SELECT COUNT(*) FROM users WHERE is_vip = 1")
-    vip_users = c.fetchone()[0]
-    c.execute("SELECT SUM(total_requests) FROM users")
-    total_reqs = c.fetchone()[0] or 0
+    c.execute("SELECT COUNT(*), SUM(is_vip), SUM(total_requests) FROM users")
+    row = c.fetchone()
     conn.close()
     return {
-        "total_users": total_users,
-        "active_today": active_today,
-        "vip_users": vip_users,
-        "total_reqs": total_reqs
+        "total_users": row[0] or 0,
+        "vip_users": row[1] or 0,
+        "total_requests": row[2] or 0
     }
 
 
-def get_all_user_ids() -> list[int]:
-    conn = sqlite3.connect(DB_PATH)
+def get_all_users() -> list[int]:
+    conn = get_conn()
     c = conn.cursor()
     c.execute("SELECT user_id FROM users")
-    ids = [r[0] for r in c.fetchall()]
+    rows = [r[0] for r in c.fetchall()]
     conn.close()
-    return ids
+    return rows
