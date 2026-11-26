@@ -14,7 +14,7 @@ import database as db
 from texts import TEXTS
 
 # ==========================================================
-TOKEN = os.getenv("9290322468:AAErFsd1UmnkBxBCYLQgYfZfBIzQ2Q47CFI")
+TOKEN = os.getenv("BOT_TOKEN") or "9290322468:AAErFsd1UmnkBxBCYLQgYfZfBIzQ2Q47CFI"
 ADMIN_ID = 727858064
 # ==========================================================
 
