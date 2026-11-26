@@ -1,0 +1,373 @@
+import os
+import re
+import math
+import zipfile
+import requests
+import ezdxf
+import pandas as pd
+import geopandas as gpd
+from io import BytesIO
+from PIL import Image, ImageDraw
+from pyproj import Transformer
+from geographiclib.geodesic import Geodesic
+from shapely.geometry import Polygon, Point
+from geopy.geocoders import Nominatim
+from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+
+def get_zones_by_lon(lon: float) -> dict:
+    """Uzunlik (Longitude) bo'yicha UTM va SK-42 zonalarini aniqlaydi."""
+    if lon < 66.0:
+        return {
+            "utm_epsg": "EPSG:32641",
+            "utm_name": "UTM Zone 41N",
+            "sk42_epsg": "EPSG:28411",
+            "sk42_name": "SK-42 (11-zona)"
+        }
+    else:
+        return {
+            "utm_epsg": "EPSG:32642",
+            "utm_name": "UTM Zone 42N",
+            "sk42_epsg": "EPSG:28412",
+            "sk42_name": "SK-42 (12-zona)"
+        }
+
+
+def convert_wgs_to_all(lat: float, lon: float) -> dict:
+    zones = get_zones_by_lon(lon)
+    t_utm = Transformer.from_crs("EPSG:4326", zones["utm_epsg"], always_xy=True)
+    utm_x, utm_y = t_utm.transform(lon, lat)
+
+    t_sk42 = Transformer.from_crs("EPSG:4326", zones["sk42_epsg"], always_xy=True)
+    sk_y_east, sk_x_north = t_sk42.transform(lon, lat)
+
+    return {
+        "lat": lat, "lon": lon,
+        "utm_name": zones["utm_name"], "utm_x": utm_x, "utm_y": utm_y,
+        "sk42_name": zones["sk42_name"], "sk42_x": sk_x_north, "sk42_y": sk_y_east
+    }
+
+
+def convert_metric_to_wgs(x: float, y: float, system: str = "utm", zone: int = 42) -> tuple[float, float]:
+    if system.lower() == "utm":
+        transformer = Transformer.from_crs(f"EPSG:326{zone}", "EPSG:4326", always_xy=True)
+        lon, lat = transformer.transform(x, y)
+    else:
+        transformer = Transformer.from_crs(f"EPSG:284{zone - 30}", "EPSG:4326", always_xy=True)
+        lon, lat = transformer.transform(y, x)
+    return lat, lon
+
+
+def dd_to_dms(deg: float, is_lat: bool = True) -> str:
+    direction = ('N' if deg >= 0 else 'S') if is_lat else ('E' if deg >= 0 else 'W')
+    deg = abs(deg)
+    d = int(deg)
+    m_float = (deg - d) * 60
+    m = int(m_float)
+    s = (m_float - m) * 60
+    return f"{d}°{m:02d}'{s:05.2f}\"{direction}"
+
+
+def parse_dms_or_dd(text: str) -> tuple[float, float]:
+    clean = text.strip()
+    if "°" not in clean and "'" not in clean:
+        parts = [p.strip() for p in re.split(r'[,\s;]+', clean) if p.strip()]
+        if len(parts) == 2:
+            return float(parts[0]), float(parts[1])
+
+    pattern = r'(\d+)[°\s]+(\d+)[\'\s]+([\d.]+)[\"”\s]*([NSEWnsew]?)'
+    matches = re.findall(pattern, clean)
+    if len(matches) == 2:
+        coords = []
+        for d, m, s, hemi in matches:
+            val = float(d) + float(m) / 60.0 + float(s) / 3600.0
+            if hemi.upper() in ('S', 'W'):
+                val = -val
+            coords.append(val)
+        return coords[0], coords[1]
+    raise ValueError("Koordinata formati noto'g'ri.")
+
+
+def calc_distance_azimuth(lat1: float, lon1: float, lat2: float, lon2: float) -> dict:
+    geod = Geodesic.WGS84
+    g = geod.Inverse(lat1, lon1, lat2, lon2)
+    az1 = g['azi1'] if g['azi1'] >= 0 else g['azi1'] + 360
+    az2 = g['azi2'] if g['azi2'] >= 0 else g['azi2'] + 360
+    return {
+        "distance_m": g['s12'],
+        "distance_km": g['s12'] / 1000.0,
+        "forward_azimuth": az1,
+        "back_azimuth": az2
+    }
+
+
+def build_polygon_and_dxf(points_latlon: list[tuple[float, float]], file_path: str) -> dict:
+    lonlat_pts = [(lon, lat) for lat, lon in points_latlon]
+    poly = Polygon(lonlat_pts)
+    if not poly.is_valid:
+        poly = poly.buffer(0)
+
+    center_lon = poly.centroid.x
+    zones = get_zones_by_lon(center_lon)
+
+    gdf = gpd.GeoDataFrame(index=[0], crs="EPSG:4326", geometry=[poly])
+    gdf_utm = gdf.to_crs(zones["utm_epsg"])
+
+    area_sqm = gdf_utm.geometry.area.sum()
+    perimeter_m = gdf_utm.geometry.length.sum()
+
+    doc = ezdxf.new('R2010')
+    msp = doc.modelspace()
+    utm_coords = list(gdf_utm.geometry.iloc[0].exterior.coords)
+    msp.add_lwpolyline(utm_coords, close=True, dxfattribs={'color': 1})
+
+    for idx, (x, y) in enumerate(utm_coords[:-1], start=1):
+        msp.add_circle((x, y), radius=0.5, dxfattribs={'color': 3})
+        msp.add_text(f"N{idx}", dxfattribs={'height': 1.2, 'color': 2}).set_placement((x + 0.7, y + 0.7))
+
+    doc.saveas(file_path)
+
+    return {
+        "area_sqm": area_sqm,
+        "area_sotix": area_sqm / 100.0,
+        "area_ha": area_sqm / 10000.0,
+        "perimeter_m": perimeter_m,
+        "utm_name": zones["utm_name"],
+        "points_count": len(points_latlon),
+        "gdf": gdf
+    }
+
+
+def process_excel_batch(input_path: str, output_path: str) -> int:
+    df = pd.read_excel(input_path)
+    cols_lower = {c.lower().strip(): c for c in df.columns}
+    lat_col = next((cols_lower[k] for k in ['lat', 'latitude', 'kenglik', 'y'] if k in cols_lower), df.columns[0])
+    lon_col = next((cols_lower[k] for k in ['lon', 'lng', 'longitude', 'uzunlik', 'x'] if k in cols_lower), df.columns[1])
+
+    utm_x_list, utm_y_list, sk_x_list, sk_y_list, zone_list = [], [], [], [], []
+    for _, row in df.iterrows():
+        res = convert_wgs_to_all(float(row[lat_col]), float(row[lon_col]))
+        utm_x_list.append(round(res['utm_x'], 3))
+        utm_y_list.append(round(res['utm_y'], 3))
+        sk_x_list.append(round(res['sk42_x'], 3))
+        sk_y_list.append(round(res['sk42_y'], 3))
+        zone_list.append(res['utm_name'])
+
+    df['Proyeksiya'] = zone_list
+    df['UTM_X_Easting'] = utm_x_list
+    df['UTM_Y_Northing'] = utm_y_list
+    df['SK42_X_Shimol'] = sk_x_list
+    df['SK42_Y_Sharq'] = sk_y_list
+    df.to_excel(output_path, index=False)
+    return len(df)
+
+
+def generate_word_vedomost(gdf: gpd.GeoDataFrame, docx_path: str):
+    if gdf.crs is None:
+        gdf.set_crs("EPSG:4326", inplace=True)
+    else:
+        gdf = gdf.to_crs("EPSG:4326")
+
+    poly = gdf.geometry.iloc[0]
+    if poly.geom_type == 'MultiPolygon':
+        poly = list(poly.geoms)[0]
+
+    zones = get_zones_by_lon(poly.centroid.x)
+    gdf_utm = gdf.to_crs(zones["utm_epsg"])
+    gdf_sk42 = gdf.to_crs(zones["sk42_epsg"])
+
+    area_sqm = gdf_utm.geometry.area.sum()
+    perimeter_m = gdf_utm.geometry.length.sum()
+
+    wgs_coords = list(poly.exterior.coords)[:-1]
+    utm_coords = list(gdf_utm.geometry.iloc[0].exterior.coords)[:-1]
+    sk_coords = list(gdf_sk42.geometry.iloc[0].exterior.coords)[:-1]
+
+    doc = Document()
+    title = doc.add_heading("YER UCHASTKASI BURCHAK NUQTALARI KATALOGI (VEDOMOST)", level=1)
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    p_info = doc.add_paragraph()
+    p_info.add_run("Koordinata tizimi: ").bold = True
+    p_info.add_run(f"{zones['utm_name']} / {zones['sk42_name']}\n")
+    p_info.add_run("Umumiy maydon: ").bold = True
+    p_info.add_run(f"{area_sqm:,.2f} m² ({area_sqm/100:,.2f} sotix | {area_sqm/10000:,.4f} ga)\n")
+    p_info.add_run("Perimetri: ").bold = True
+    p_info.add_run(f"{perimeter_m:,.2f} m")
+
+    table = doc.add_table(rows=1, cols=7)
+    table.style = 'Table Grid'
+    headers = ["№", "WGS84 Lat", "WGS84 Lon", "UTM X (m)", "UTM Y (m)", "SK-42 X (m)", "Tomon (m)"]
+    for i, h in enumerate(headers):
+        cell = table.rows[0].cells[i]
+        cell.text = h
+        cell.paragraphs[0].runs[0].bold = True
+
+    n = len(wgs_coords)
+    for i in range(n):
+        lon, lat = wgs_coords[i]
+        ux, uy = utm_coords[i]
+        sky, skx = sk_coords[i]
+        next_lon, next_lat = wgs_coords[(i + 1) % n]
+        dist = calc_distance_azimuth(lat, lon, next_lat, next_lon)['distance_m']
+
+        row_cells = table.add_row().cells
+        row_cells[0].text = f"N{i+1}"
+        row_cells[1].text = f"{lat:.6f}"
+        row_cells[2].text = f"{lon:.6f}"
+        row_cells[3].text = f"{ux:.2f}"
+        row_cells[4].text = f"{uy:.2f}"
+        row_cells[5].text = f"{skx:.2f}"
+        row_cells[6].text = f"{dist:.2f}"
+
+    doc.add_paragraph("\nHujjat GeoKadastr Pro (@kadastr_geo_bot) tizimida avtomatik shakllantirildi.")
+    doc.save(docx_path)
+
+
+def read_any_spatial_file(file_path: str, temp_dir: str) -> gpd.GeoDataFrame:
+    lower = file_path.lower()
+    if lower.endswith('.zip'):
+        with zipfile.ZipFile(file_path, 'r') as z:
+            z.extractall(temp_dir)
+        for root, _, files in os.walk(temp_dir):
+            for f in files:
+                if f.lower().endswith('.shp'):
+                    return gpd.read_file(os.path.join(root, f))
+        raise ValueError("ZIP arxiv ichidan .shp fayl topilmadi.")
+    elif lower.endswith('.kml'):
+        return gpd.read_file(file_path, driver='KML')
+    elif lower.endswith('.gpx'):
+        return gpd.read_file(file_path, layer='tracks')
+    else:
+        return gpd.read_file(file_path)
+
+
+def create_buffer_zone(lat: float, lon: float, radius_m: float, geojson_path: str, dxf_path: str) -> dict:
+    """Nuqta atrofida aniq metrli bufer (muhofaza) zonasi yaratadi."""
+    zones = get_zones_by_lon(lon)
+    gdf_pt = gpd.GeoDataFrame(index=[0], crs="EPSG:4326", geometry=[Point(lon, lat)])
+    gdf_utm = gdf_pt.to_crs(zones["utm_epsg"])
+    gdf_utm['geometry'] = gdf_utm.geometry.buffer(radius_m, resolution=64)
+
+    area_sqm = gdf_utm.geometry.area.sum()
+    gdf_wgs = gdf_utm.to_crs("EPSG:4326")
+    gdf_wgs.to_file(geojson_path, driver="GeoJSON")
+
+    doc = ezdxf.new('R2010')
+    msp = doc.modelspace()
+    coords = list(gdf_utm.geometry.iloc[0].exterior.coords)
+    msp.add_lwpolyline(coords, close=True, dxfattribs={'color': 5})
+    doc.saveas(dxf_path)
+
+    return {
+        "area_sqm": area_sqm,
+        "area_ha": area_sqm / 10000.0,
+        "utm_name": zones["utm_name"]
+    }
+
+
+def render_satellite_map(lat: float, lon: float, polygon_coords: list = None) -> BytesIO:
+    """Google Hybrid (Kosmik surat + yo'llar va joy nomlari) ni brauzer User-Agent bilan aniq yuklab chizadi."""
+    zoom = 17
+    if polygon_coords and len(polygon_coords) >= 3:
+        lats = [p[0] for p in polygon_coords]
+        lons = [p[1] for p in polygon_coords]
+        lat = sum(lats) / len(lats)
+        lon = sum(lons) / len(lons)
+        span = max(max(lats) - min(lats), max(lons) - min(lons))
+        if span > 0.05:
+            zoom = 13
+        elif span > 0.01:
+            zoom = 15
+        elif span > 0.003:
+            zoom = 16
+
+    def deg2num(lt, ln, zm):
+        lat_rad = math.radians(lt)
+        n = 2.0 ** zm
+        xtile = (ln + 180.0) / 360.0 * n
+        ytile = (1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n
+        return xtile, ytile
+
+    cx, cy = deg2num(lat, lon, zoom)
+    center_tx, center_ty = int(cx), int(cy)
+
+    grid_size = 3
+    tile_px = 256
+    canvas = Image.new("RGB", (grid_size * tile_px, grid_size * tile_px), (230, 230, 230))
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+
+    for dx in range(-1, 2):
+        for dy in range(-1, 2):
+            tx = center_tx + dx
+            ty = center_ty + dy
+            url = f"https://mt1.google.com/vt/lyrs=y&x={tx}&y={ty}&z={zoom}"
+            try:
+                r = requests.get(url, headers=headers, timeout=5)
+                if r.status_code == 200:
+                    tile_img = Image.open(BytesIO(r.content)).convert("RGB")
+                    canvas.paste(tile_img, ((dx + 1) * tile_px, (dy + 1) * tile_px))
+            except Exception:
+                pass
+
+    draw = ImageDraw.Draw(canvas, "RGBA")
+
+    def to_pixel(lt, ln):
+        x_f, y_f = deg2num(lt, ln, zoom)
+        px = (x_f - (center_tx - 1)) * tile_px
+        py = (y_f - (center_ty - 1)) * tile_px
+        return (px, py)
+
+    if polygon_coords and len(polygon_coords) >= 3:
+        pts_px = [to_pixel(p[0], p[1]) for p in polygon_coords]
+        draw.polygon(pts_px, fill=(255, 190, 11, 80), outline=(255, 0, 110, 255))
+        draw.line(pts_px + [pts_px[0]], fill=(255, 0, 110, 255), width=4)
+    else:
+        px, py = to_pixel(lat, lon)
+        draw.ellipse((px - 10, py - 10, px + 10, py + 10), fill=(255, 0, 85, 230), outline=(255, 255, 255, 255), width=3)
+
+    mx, my = to_pixel(lat, lon)
+    left = max(0, min(canvas.width - 700, int(mx - 350)))
+    top = max(0, min(canvas.height - 500, int(my - 250)))
+    cropped = canvas.crop((left, top, left + 700, top + 500))
+
+    bio = BytesIO()
+    cropped.save(bio, format="PNG")
+    bio.seek(0)
+    return bio
+
+
+def get_address_and_elevation(lat: float, lon: float) -> dict:
+    """Reverse Geocoding (manzil) va Open-Meteo API orqali dengiz sathidan balandlikni aniqlaydi."""
+    address = "Aniqlanmadi"
+    try:
+        geolocator = Nominatim(user_agent="geokadastr_pro_bot_uz")
+        loc = geolocator.reverse((lat, lon), language="uz", timeout=5)
+        if loc and loc.address:
+            address = loc.address
+    except Exception:
+        pass
+
+    elevation = None
+    try:
+        resp = requests.get(
+            f"https://api.open-meteo.com/v1/elevation?latitude={lat}&longitude={lon}",
+            timeout=5
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            elevation = data.get("elevation", [None])[0]
+    except Exception:
+        pass
+
+    return {"address": address, "elevation_m": elevation}
+
+
+def geocode_text_address(query: str) -> tuple[float, float, str]:
+    """Matnli manzildan koordinata topadi."""
+    geolocator = Nominatim(user_agent="geokadastr_pro_bot_uz")
+    loc = geolocator.geocode(query, timeout=6)
+    if not loc:
+        raise ValueError("Manzil topilmadi.")
+    return loc.latitude, loc.longitude, loc.address

@@ -1,0 +1,15 @@
+aiogram>=3.10.0
+aiohttp
+pyproj
+geopandas
+shapely
+staticmap
+ezdxf
+geographiclib
+pandas
+openpyxl
+python-docx
+fiona
+requests
+geopy
+Pillow
