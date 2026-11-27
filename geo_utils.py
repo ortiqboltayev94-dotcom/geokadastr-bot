@@ -765,26 +765,24 @@ def check_protection_zones(lat: float, lon: float) -> dict:
 
 
 def ask_gemini_kadastr(prompt: str, image_bytes: bytes = None, chat_history: list = None) -> str:
-    """Google Gemini API orqali suhbat tarixi (Chat History) bilan O'zbekiston kadastr va geodeziya bo'yicha AI javob beradi."""
+    """Tezkor Gemini API: 2-4 soniyada qisqa, aniq va suhbat tarixi bilan javob beradi."""
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         return "⚠️ Serverda `GEMINI_API_KEY` sozlanmagan. Admin bilan bog'laning."
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={api_key}"
+    models = ["gemini-3.8-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"]
     system_instruction = (
-        "Sen O'zbekiston Respublikasi kadastr, geodeziya, kartografiya va yer tuzish bo'yicha "
-        "samimiy, bilimdon professional muhandis-ekspertsan (@kadastr_geo_bot). "
-        "Foydalanuvchi salom bersa, samimiy alik ol va qanday kadastr/geodeziya yordami kerakligini so'ra. "
-        "Savollarga o'zbek tilida, aniq, O'zbekiston Yer kodeksi, O'RQ-937-sonli qonun va shaharsozlik "
-        "normalariga asoslangan holda, suhbat kontekstini eslab qolgan holda tushunarli javob ber."
+        "Sen O'zbekiston kadastr va geodeziya bo'yicha tezkor AI ekspertsan (@kadastr_geo_bot). "
+        "Salomga samimiy alik ol. Javoblarni o'zbek tilida, lo'nda, aniq fakt va qonun moddalari "
+        "(Yer kodeksi, O'RQ-937) bilan qisqa punktlar ko'rinishida yoz."
     )
 
     contents = []
     if chat_history:
-        for turn in chat_history[-10:]:
+        for turn in chat_history[-4:]:
             contents.append({
                 "role": turn["role"],
-                "parts": [{"text": turn["text"]}]
+                "parts": [{"text": turn["text"][:600]}]
             })
 
     current_parts = [{"text": prompt}]
@@ -800,16 +798,29 @@ def ask_gemini_kadastr(prompt: str, image_bytes: bytes = None, chat_history: lis
 
     payload = {
         "system_instruction": {"parts": [{"text": system_instruction}]},
-        "contents": contents
+        "contents": contents,
+        "generationConfig": {
+            "maxOutputTokens": 800,
+            "temperature": 0.4
+        }
     }
-    try:
-        resp = requests.post(url, json=payload, timeout=25)
-        if resp.status_code == 200:
-            data = resp.json()
-            return data["candidates"][0]["content"]["parts"][0]["text"]
-        return f"❌ Gemini API xatosi ({resp.status_code}): {resp.text[:200]}"
-    except Exception as e:
-        return f"❌ AI ulanishida xatolik: {e}"
+
+    last_error = ""
+    for model_name in models:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+        try:
+            resp = requests.post(url, json=payload, timeout=10)
+            if resp.status_code == 200:
+                data = resp.json()
+                return data["candidates"][0]["content"]["parts"][0]["text"]
+            last_error = f"({resp.status_code})"
+            if resp.status_code in (404, 429, 500, 503):
+                continue
+        except Exception:
+            last_error = "(timeout)"
+            continue
+
+    return f"⏳ AI serverlari vaqtincha band {last_error}. 10 soniyadan keyin qayta yozing."
 
 
 # --- PDF BIRLASHTIRISH VA KERAKSIZ VARAQLARNI O'CHIRISH ---
