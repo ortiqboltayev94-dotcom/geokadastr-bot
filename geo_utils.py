@@ -1,5 +1,6 @@
 import os
 import re
+import time
 import math
 import base64
 import zipfile
@@ -19,8 +20,12 @@ from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 
 
+# ==============================================================================
+# 1. KOORDINATA TIZIMLARI VA GEODEZIK HISOB-KITOBLAR (WGS84 / DMS / UTM / SK-42)
+# ==============================================================================
+
 def get_zones_by_lon(lon: float) -> dict:
-    """Uzunlik (Longitude) bo'yicha UTM va SK-42 zonalarini aniqlaydi."""
+    """Uzunlik (Longitude) bo'yicha O'zbekiston uchun UTM va SK-42 zonalarini aniqlaydi."""
     if lon < 66.0:
         return {
             "utm_epsg": "EPSG:32641",
@@ -28,16 +33,16 @@ def get_zones_by_lon(lon: float) -> dict:
             "sk42_epsg": "EPSG:28411",
             "sk42_name": "SK-42 (11-zona)"
         }
-    else:
-        return {
-            "utm_epsg": "EPSG:32642",
-            "utm_name": "UTM Zone 42N",
-            "sk42_epsg": "EPSG:28412",
-            "sk42_name": "SK-42 (12-zona)"
-        }
+    return {
+        "utm_epsg": "EPSG:32642",
+        "utm_name": "UTM Zone 42N",
+        "sk42_epsg": "EPSG:28412",
+        "sk42_name": "SK-42 (12-zona)"
+    }
 
 
 def convert_wgs_to_all(lat: float, lon: float) -> dict:
+    """WGS84 (Lat, Lon) ni UTM va SK-42 (Gauss-Kryuger) koordinatalariga o'giradi."""
     zones = get_zones_by_lon(lon)
     t_utm = Transformer.from_crs("EPSG:4326", zones["utm_epsg"], always_xy=True)
     utm_x, utm_y = t_utm.transform(lon, lat)
@@ -53,6 +58,7 @@ def convert_wgs_to_all(lat: float, lon: float) -> dict:
 
 
 def convert_metric_to_wgs(x: float, y: float, system: str = "utm", zone: int = 42) -> tuple[float, float]:
+    """Metrik koordinatalarni (UTM yoki SK-42) WGS84 (Lat, Lon) ga qaytaradi."""
     if system.lower() == "utm":
         transformer = Transformer.from_crs(f"EPSG:326{zone}", "EPSG:4326", always_xy=True)
         lon, lat = transformer.transform(x, y)
@@ -63,6 +69,7 @@ def convert_metric_to_wgs(x: float, y: float, system: str = "utm", zone: int = 4
 
 
 def dd_to_dms(deg: float, is_lat: bool = True) -> str:
+    """O'nlik gradusni Gradus-Minut-Sekund (DMS) formatiga o'tkazadi."""
     direction = ('N' if deg >= 0 else 'S') if is_lat else ('E' if deg >= 0 else 'W')
     deg = abs(deg)
     d = int(deg)
@@ -73,6 +80,7 @@ def dd_to_dms(deg: float, is_lat: bool = True) -> str:
 
 
 def parse_dms_or_dd(text: str) -> tuple[float, float]:
+    """O'nlik gradus yoki DMS matnidan (Lat, Lon) juftligini ajratib oladi."""
     clean = text.strip()
     if "°" not in clean and "'" not in clean:
         parts = [p.strip() for p in re.split(r'[,\s;]+', clean) if p.strip()]
@@ -93,6 +101,7 @@ def parse_dms_or_dd(text: str) -> tuple[float, float]:
 
 
 def calc_distance_azimuth(lat1: float, lon1: float, lat2: float, lon2: float) -> dict:
+    """WGS84 ellipsoidi bo'yicha aniq geodezik masofa, to'g'ri va teskari azimutni hisoblaydi."""
     geod = Geodesic.WGS84
     g = geod.Inverse(lat1, lon1, lat2, lon2)
     az1 = g['azi1'] if g['azi1'] >= 0 else g['azi1'] + 360
@@ -105,7 +114,12 @@ def calc_distance_azimuth(lat1: float, lon1: float, lat2: float, lon2: float) ->
     }
 
 
+# ==============================================================================
+# 2. POLIGON, AUTOCAD DXF, WORD VEDOMOST, EXCEL VA GNSS/RTK QAYTA ISHLASH
+# ==============================================================================
+
 def build_polygon_and_dxf(points_latlon: list[tuple[float, float]], file_path: str) -> dict:
+    """Burchak koordinatalaridan yopiq poligon, maydon/perimetr va AutoCAD DXF chizma yaratadi."""
     lonlat_pts = [(lon, lat) for lat, lon in points_latlon]
     poly = Polygon(lonlat_pts)
     if not poly.is_valid:
@@ -122,12 +136,18 @@ def build_polygon_and_dxf(points_latlon: list[tuple[float, float]], file_path: s
 
     doc = ezdxf.new('R2010')
     msp = doc.modelspace()
+    doc.layers.add("CHEGARA", color=1)
+    doc.layers.add("BURCHAK_NUQTALAR", color=3)
+
     utm_coords = list(gdf_utm.geometry.iloc[0].exterior.coords)
-    msp.add_lwpolyline(utm_coords, close=True, dxfattribs={'color': 1})
+    msp.add_lwpolyline(utm_coords, close=True, dxfattribs={'layer': 'CHEGARA', 'color': 1})
 
     for idx, (x, y) in enumerate(utm_coords[:-1], start=1):
-        msp.add_circle((x, y), radius=0.5, dxfattribs={'color': 3})
-        msp.add_text(f"N{idx}", dxfattribs={'height': 1.2, 'color': 2}).set_placement((x + 0.7, y + 0.7))
+        msp.add_circle((x, y), radius=0.5, dxfattribs={'layer': 'BURCHAK_NUQTALAR', 'color': 3})
+        msp.add_text(
+            f"N{idx}",
+            dxfattribs={'layer': 'BURCHAK_NUQTALAR', 'height': 1.2, 'color': 2}
+        ).set_placement((x + 0.7, y + 0.7))
 
     doc.saveas(file_path)
 
@@ -143,6 +163,7 @@ def build_polygon_and_dxf(points_latlon: list[tuple[float, float]], file_path: s
 
 
 def process_excel_batch(input_path: str, output_path: str) -> int:
+    """Excel jadvalidagi Lat/Lon ustunlarini ommaviy UTM va SK-42 ga o'giradi."""
     df = pd.read_excel(input_path)
     cols_lower = {c.lower().strip(): c for c in df.columns}
     lat_col = next((cols_lower[k] for k in ['lat', 'latitude', 'kenglik', 'y'] if k in cols_lower), df.columns[0])
@@ -167,6 +188,7 @@ def process_excel_batch(input_path: str, output_path: str) -> int:
 
 
 def generate_word_vedomost(gdf: gpd.GeoDataFrame, docx_path: str):
+    """Rasmiy Word (.docx) formatida koordinatalar katalogi (Vedomost) tayyorlaydi."""
     if gdf.crs is None:
         gdf.set_crs("EPSG:4326", inplace=True)
     else:
@@ -229,6 +251,7 @@ def generate_word_vedomost(gdf: gpd.GeoDataFrame, docx_path: str):
 
 
 def read_any_spatial_file(file_path: str, temp_dir: str) -> gpd.GeoDataFrame:
+    """Shapefile (.zip), GeoJSON, KML va GPX fayllarni o'qiydi."""
     lower = file_path.lower()
     if lower.endswith('.zip'):
         with zipfile.ZipFile(file_path, 'r') as z:
@@ -242,8 +265,7 @@ def read_any_spatial_file(file_path: str, temp_dir: str) -> gpd.GeoDataFrame:
         return gpd.read_file(file_path, driver='KML')
     elif lower.endswith('.gpx'):
         return gpd.read_file(file_path, layer='tracks')
-    else:
-        return gpd.read_file(file_path)
+    return gpd.read_file(file_path)
 
 
 def create_buffer_zone(lat: float, lon: float, radius_m: float, geojson_path: str, dxf_path: str) -> dict:
@@ -267,278 +289,6 @@ def create_buffer_zone(lat: float, lon: float, radius_m: float, geojson_path: st
         "area_sqm": area_sqm,
         "area_ha": area_sqm / 10000.0,
         "utm_name": zones["utm_name"]
-    }
-
-
-def render_satellite_map(lat: float, lon: float, polygon_coords: list = None) -> BytesIO:
-    """Google Hybrid (Kosmik surat + yo'llar va joy nomlari) ni brauzer User-Agent bilan aniq yuklab chizadi."""
-    zoom = 17
-    if polygon_coords and len(polygon_coords) >= 3:
-        lats = [p[0] for p in polygon_coords]
-        lons = [p[1] for p in polygon_coords]
-        lat = sum(lats) / len(lats)
-        lon = sum(lons) / len(lons)
-        span = max(max(lats) - min(lats), max(lons) - min(lons))
-        if span > 0.05:
-            zoom = 13
-        elif span > 0.01:
-            zoom = 15
-        elif span > 0.003:
-            zoom = 16
-
-    def deg2num(lt, ln, zm):
-        lat_rad = math.radians(lt)
-        n = 2.0 ** zm
-        xtile = (ln + 180.0) / 360.0 * n
-        ytile = (1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n
-        return xtile, ytile
-
-    cx, cy = deg2num(lat, lon, zoom)
-    center_tx, center_ty = int(cx), int(cy)
-
-    grid_size = 3
-    tile_px = 256
-    canvas = Image.new("RGB", (grid_size * tile_px, grid_size * tile_px), (230, 230, 230))
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-
-    for dx in range(-1, 2):
-        for dy in range(-1, 2):
-            tx = center_tx + dx
-            ty = center_ty + dy
-            url = f"https://mt1.google.com/vt/lyrs=y&x={tx}&y={ty}&z={zoom}"
-            try:
-                r = requests.get(url, headers=headers, timeout=5)
-                if r.status_code == 200:
-                    tile_img = Image.open(BytesIO(r.content)).convert("RGB")
-                    canvas.paste(tile_img, ((dx + 1) * tile_px, (dy + 1) * tile_px))
-            except Exception:
-                pass
-
-    draw = ImageDraw.Draw(canvas, "RGBA")
-
-    def to_pixel(lt, ln):
-        x_f, y_f = deg2num(lt, ln, zoom)
-        px = (x_f - (center_tx - 1)) * tile_px
-        py = (y_f - (center_ty - 1)) * tile_px
-        return (px, py)
-
-    if polygon_coords and len(polygon_coords) >= 3:
-        pts_px = [to_pixel(p[0], p[1]) for p in polygon_coords]
-        draw.polygon(pts_px, fill=(255, 190, 11, 80), outline=(255, 0, 110, 255))
-        draw.line(pts_px + [pts_px[0]], fill=(255, 0, 110, 255), width=4)
-    else:
-        px, py = to_pixel(lat, lon)
-        draw.ellipse((px - 10, py - 10, px + 10, py + 10), fill=(255, 0, 85, 230), outline=(255, 255, 255, 255), width=3)
-
-    mx, my = to_pixel(lat, lon)
-    left = max(0, min(canvas.width - 700, int(mx - 350)))
-    top = max(0, min(canvas.height - 500, int(my - 250)))
-    cropped = canvas.crop((left, top, left + 700, top + 500))
-
-    bio = BytesIO()
-    cropped.save(bio, format="PNG")
-    bio.seek(0)
-    return bio
-
-
-def get_address_and_elevation(lat: float, lon: float) -> dict:
-    """Reverse Geocoding (manzil) va Open-Meteo API orqali dengiz sathidan balandlikni aniqlaydi."""
-    address = "Aniqlanmadi"
-    try:
-        geolocator = Nominatim(user_agent="geokadastr_pro_bot_uz")
-        loc = geolocator.reverse((lat, lon), language="uz", timeout=5)
-        if loc and loc.address:
-            address = loc.address
-    except Exception:
-        pass
-
-    elevation = None
-    try:
-        resp = requests.get(
-            f"https://api.open-meteo.com/v1/elevation?latitude={lat}&longitude={lon}",
-            timeout=5
-        )
-        if resp.status_code == 200:
-            data = resp.json()
-            elevation = data.get("elevation", [None])[0]
-    except Exception:
-        pass
-
-    return {"address": address, "elevation_m": elevation}
-
-
-def geocode_text_address(query: str) -> tuple[float, float, str]:
-    """Matnli manzildan koordinata topadi."""
-    geolocator = Nominatim(user_agent="geokadastr_pro_bot_uz")
-    loc = geolocator.geocode(query, timeout=6)
-    if not loc:
-        raise ValueError("Manzil topilmadi.")
-    return loc.latitude, loc.longitude, loc.address
-
-
-LAND_CATEGORY_UZ = {
-    "farmland": ("🌾 Qishloq xo'jaligi yerlari", "Haydaladigan ekin yeri (Sug'oriladigan / lalmi)"),
-    "orchard": ("🌾 Qishloq xo'jaligi yerlari", "Bog'dorchilik (ko'p yillik daraxtzor)"),
-    "vineyard": ("🌾 Qishloq xo'jaligi yerlari", "Uzumzor"),
-    "meadow": ("🌾 Qishloq xo'jaligi yerlari", "Yaylov va pichanzor"),
-    "farmyard": ("🌾 Qishloq xo'jaligi yerlari", "Qishloq xo'jaligi ishlab chiqarish hududi"),
-    "allotments": ("🌾 Qishloq xo'jaligi yerlari", "Tomorqa / bog'dorchilik uchastkasi"),
-    "residential": ("🏠 Aholi punktlari (Turar-joy)", "Turar-joy zonasi (Mahalla / uy-joy)"),
-    "apartments": ("🏠 Aholi punktlari (Turar-joy)", "Ko'p qavatli turar-joy binosi"),
-    "house": ("🏠 Aholi punktlari (Turar-joy)", "Yakka tartibdagi turar-joy (Hovli)"),
-    "detached": ("🏠 Aholi punktlari (Turar-joy)", "Yakka tartibdagi turar-joy"),
-    "commercial": ("🏢 Noturar-joy (Tijorat)", "Savdo, ofis va xizmat ko'rsatish hududi"),
-    "retail": ("🏢 Noturar-joy (Tijorat)", "Savdo va bozor hududi (Noturar)"),
-    "office": ("🏢 Noturar-joy (Tijorat)", "Ma'muriy / ofis binosi (Noturar)"),
-    "school": ("🏫 Ijtimoiy soha (Noturar)", "Ta'lim muassasasi (Maktab / bog'cha)"),
-    "kindergarten": ("🏫 Ijtimoiy soha (Noturar)", "Maktabgacha ta'lim muassasasi (Noturar)"),
-    "hospital": ("🏥 Ijtimoiy soha (Noturar)", "Tibbiyot muassasasi (Noturar)"),
-    "public": ("🏛 Davlat / Jamoat binosi (Noturar)", "Davlat yoki jamoat tashkiloti"),
-    "mosque": ("🕌 Diniy / Jamoat binosi (Noturar)", "Masjid / ziyoratgoh"),
-    "industrial": ("🏭 Sanoat va ishlab chiqarish (Noturar)", "Sanoat / omborxona zonasi"),
-    "warehouse": ("🏭 Sanoat va ishlab chiqarish (Noturar)", "Omborxona (Noturar)"),
-    "construction": ("🚧 Qurilish ostidagi yerlar", "Yangi qurilish maydoni"),
-    "forest": ("🌲 O'rmon fondi yerlari", "O'rmon va daraxtzorlar"),
-    "water": ("💧 Suv fondi yerlari", "Daryo, kanal, ariq yoki suv ombori"),
-    "park": ("🌳 Umumiy foydalanishdagi yerlar", "Istirohat bog'i / yashil hudud"),
-    "cemetery": ("🕌 Umumiy foydalanishdagi yerlar", "Qabriston hududi"),
-}
-
-
-def detect_land_category(lat: float, lon: float) -> dict:
-    """Hech qanday fayl yuklamasdan, jonli Overpass API orqali nuqtaning ma'muriy hududi va yer toifasini aniqlaydi."""
-    query = f"""
-    [out:json][timeout:12];
-    is_in({lat},{lon})->.a;
-    (
-      relation.a["boundary"="administrative"];
-      way(around:30,{lat},{lon})["landuse"];
-      relation(around:30,{lat},{lon})["landuse"];
-      way(around:15,{lat},{lon})["building"];
-      way(around:15,{lat},{lon})["amenity"];
-      way(around:30,{lat},{lon})["natural"="water"];
-      way(around:25,{lat},{lon})["waterway"];
-      way(around:30,{lat},{lon})["boundary"="protected_area"];
-    );
-    out tags;
-    """
-    admin_info = {}
-    main_category = None
-    sub_type = None
-    extra_notes = []
-
-    try:
-        r = requests.post("https://overpass-api.de/api/interpreter", data={"data": query}, timeout=12)
-        if r.status_code == 200:
-            for el in r.json().get("elements", []):
-                tags = el.get("tags", {})
-
-                if tags.get("boundary") == "administrative":
-                    lvl = str(tags.get("admin_level", ""))
-                    name = tags.get("name:uz") or tags.get("name")
-                    if name:
-                        if lvl == "4":
-                            admin_info["viloyat"] = name
-                        elif lvl == "6":
-                            admin_info["tuman"] = name
-                        elif lvl in ("8", "9", "10"):
-                            admin_info["mahalla"] = name
-
-                if tags.get("boundary") == "protected_area":
-                    p_name = tags.get("name:uz") or tags.get("name") or "Muhofaza hududi"
-                    extra_notes.append(f"🛡 Muhofaza zonasi: `{p_name}`")
-
-                if not main_category:
-                    key_val = (
-                        tags.get("landuse")
-                        or tags.get("building")
-                        or tags.get("amenity")
-                        or tags.get("natural")
-                    )
-                    if tags.get("waterway") and not key_val:
-                        key_val = "water"
-
-                    if key_val in LAND_CATEGORY_UZ:
-                        main_category, sub_type = LAND_CATEGORY_UZ[key_val]
-                        obj_name = tags.get("name:uz") or tags.get("name")
-                        if obj_name:
-                            sub_type = f"{sub_type} ({obj_name})"
-                    elif "building" in tags:
-                        b_val = tags.get("building")
-                        main_category = "🏘 Aholi punktlari / Qurilish hududi"
-                        sub_type = (
-                            "🏠 Turar-joy binosi"
-                            if b_val in ("yes", "residential", "house", "apartments", "detached")
-                            else f"🏢 Noturar-joy ({b_val})"
-                        )
-    except Exception:
-        pass
-
-    details = []
-    if "viloyat" in admin_info:
-        details.append(f"• 🇺🇿 Viloyat: `{admin_info['viloyat']}`")
-    if "tuman" in admin_info:
-        details.append(f"• 📍 Tuman: `{admin_info['tuman']}`")
-    if "mahalla" in admin_info:
-        details.append(f"• 🏘 Mahalla: `{admin_info['mahalla']}`")
-    details.extend([f"• {n}" for n in extra_notes])
-
-    return {
-        "category": main_category or "❓ Ochiq xaritada toifa belgilanmagan",
-        "sub_type": sub_type or "Aniqlanmadi (yangi o'zlashtirilgan yoki kadastrsiz hudud)",
-        "details": "\n".join(details)
-    }
-
-
-def lookup_cadastre_number(cad_num: str) -> dict:
-    """O'zbekiston kadastr raqamini tahlil qiladi va ochiq geoportallardan uchastka chegarasini qidiradi."""
-    clean = re.sub(r"[^0-9:]", "", cad_num.strip())
-    parts = clean.split(":")
-    if len(parts) < 2:
-        raise ValueError("Kadastr raqami formati noto'g'ri! Misol: 18:14:00:01:02:0123")
-
-    regions = {
-        "01": "Toshkent shahri", "02": "Andijon viloyati", "03": "Buxoro viloyati",
-        "04": "Jizzax viloyati", "05": "Qashqadaryo viloyati", "06": "Navoiy viloyati",
-        "07": "Namangan viloyati", "08": "Samarqand viloyati", "09": "Surxondaryo viloyati",
-        "10": "Sirdaryo viloyati", "11": "Toshkent viloyati", "12": "Farg'ona viloyati",
-        "13": "Xorazm viloyati", "14": "Qoraqalpog'iston Respublikasi",
-        "18": "Qashqadaryo viloyati", "26": "Toshkent shahri"
-    }
-    reg_name = regions.get(parts[0], f"Hudud kodi ({parts[0]})")
-
-    try:
-        url = "https://geoportal.kadastr.uz/arcgis/rest/services/kadastr/MapServer/0/query"
-        params = {
-            "where": f"CAD_NUM='{clean}' OR KADASTR_RAQAMI='{clean}'",
-            "outFields": "*",
-            "outSR": "4326",
-            "f": "json"
-        }
-        r = requests.get(url, params=params, timeout=6)
-        if r.status_code == 200:
-            feats = r.json().get("features", [])
-            if feats and "geometry" in feats[0]:
-                rings = feats[0]["geometry"].get("rings", [[]])[0]
-                pts = [(lat, lon) for lon, lat in rings[:-1]]
-                return {
-                    "found_polygon": True,
-                    "cad_num": clean,
-                    "region": reg_name,
-                    "pts": pts,
-                    "attributes": feats[0].get("attributes", {})
-                }
-    except Exception:
-        pass
-
-    return {
-        "found_polygon": False,
-        "cad_num": clean,
-        "region": reg_name,
-        "zone": parts[1] if len(parts) > 1 else "-",
-        "massiv": parts[2] if len(parts) > 2 else "-",
-        "kvartal": parts[3] if len(parts) > 3 else "-",
-        "uchastka": parts[-1]
     }
 
 
@@ -680,6 +430,132 @@ def split_polygon_equal_parts(pts: list[tuple[float, float]], num_parts: int, ou
     }
 
 
+# ==============================================================================
+# 3. KOSMIK XARITA, GEOTAG FOTO SHTAMP, RELYEF BALANDLIGI VA MANZIL
+# ==============================================================================
+
+def render_satellite_map(lat: float, lon: float, polygon_coords: list = None) -> BytesIO:
+    """Google Hybrid (Kosmik surat + yo'llar va joy nomlari) ni yuklab poligon yoki nuqtani chizadi."""
+    zoom = 17
+    if polygon_coords and len(polygon_coords) >= 3:
+        lats = [p[0] for p in polygon_coords]
+        lons = [p[1] for p in polygon_coords]
+        lat = sum(lats) / len(lats)
+        lon = sum(lons) / len(lons)
+        span = max(max(lats) - min(lats), max(lons) - min(lons))
+        if span > 0.05:
+            zoom = 13
+        elif span > 0.01:
+            zoom = 15
+        elif span > 0.003:
+            zoom = 16
+
+    def deg2num(lt, ln, zm):
+        lat_rad = math.radians(lt)
+        n = 2.0 ** zm
+        xtile = (ln + 180.0) / 360.0 * n
+        ytile = (1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n
+        return xtile, ytile
+
+    cx, cy = deg2num(lat, lon, zoom)
+    center_tx, center_ty = int(cx), int(cy)
+
+    grid_size = 3
+    tile_px = 256
+    canvas = Image.new("RGB", (grid_size * tile_px, grid_size * tile_px), (230, 230, 230))
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+
+    for dx in range(-1, 2):
+        for dy in range(-1, 2):
+            tx = center_tx + dx
+            ty = center_ty + dy
+            url = f"https://mt1.google.com/vt/lyrs=y&x={tx}&y={ty}&z={zoom}"
+            try:
+                r = requests.get(url, headers=headers, timeout=5)
+                if r.status_code == 200:
+                    tile_img = Image.open(BytesIO(r.content)).convert("RGB")
+                    canvas.paste(tile_img, ((dx + 1) * tile_px, (dy + 1) * tile_px))
+            except Exception:
+                pass
+
+    draw = ImageDraw.Draw(canvas, "RGBA")
+
+    def to_pixel(lt, ln):
+        x_f, y_f = deg2num(lt, ln, zoom)
+        px = (x_f - (center_tx - 1)) * tile_px
+        py = (y_f - (center_ty - 1)) * tile_px
+        return (px, py)
+
+    if polygon_coords and len(polygon_coords) >= 3:
+        pts_px = [to_pixel(p[0], p[1]) for p in polygon_coords]
+        draw.polygon(pts_px, fill=(255, 190, 11, 80), outline=(255, 0, 110, 255))
+        draw.line(pts_px + [pts_px[0]], fill=(255, 0, 110, 255), width=4)
+    else:
+        px, py = to_pixel(lat, lon)
+        draw.ellipse((px - 10, py - 10, px + 10, py + 10), fill=(255, 0, 85, 230), outline=(255, 255, 255, 255), width=3)
+
+    mx, my = to_pixel(lat, lon)
+    left = max(0, min(canvas.width - 700, int(mx - 350)))
+    top = max(0, min(canvas.height - 500, int(my - 250)))
+    cropped = canvas.crop((left, top, left + 700, top + 500))
+
+    bio = BytesIO()
+    cropped.save(bio, format="PNG")
+    bio.seek(0)
+    return bio
+
+
+def get_address_and_elevation(lat: float, lon: float) -> dict:
+    """Reverse Geocoding (manzil) va 2 bosqichli DEM (Open-Meteo + OpenTopoData SRTM) orqali balandlikni aniqlaydi."""
+    address = "Aniqlanmadi"
+    try:
+        geolocator = Nominatim(user_agent="geokadastr_pro_bot_uz_v3")
+        loc = geolocator.reverse((lat, lon), language="uz", timeout=6)
+        if loc and loc.address:
+            address = loc.address
+    except Exception:
+        pass
+
+    elevation = None
+    # 1-manba: Open-Meteo Elevation API
+    try:
+        resp = requests.get(
+            f"https://api.open-meteo.com/v1/elevation?latitude={lat}&longitude={lon}",
+            timeout=6
+        )
+        if resp.status_code == 200:
+            val = resp.json().get("elevation", [None])[0]
+            if val is not None:
+                elevation = round(float(val), 1)
+    except Exception:
+        pass
+
+    # 2-manba (zaxira): OpenTopoData SRTM 30m DEM
+    if elevation is None:
+        try:
+            resp2 = requests.get(
+                f"https://api.opentopodata.org/v1/srtm30m?locations={lat},{lon}",
+                timeout=6
+            )
+            if resp2.status_code == 200:
+                res_list = resp2.json().get("results", [])
+                if res_list and res_list[0].get("elevation") is not None:
+                    elevation = round(float(res_list[0]["elevation"]), 1)
+        except Exception:
+            pass
+
+    return {"address": address, "elevation_m": elevation}
+
+
+def geocode_text_address(query: str) -> tuple[float, float, str]:
+    """Matnli manzildan koordinata topadi."""
+    geolocator = Nominatim(user_agent="geokadastr_pro_bot_uz_v3")
+    loc = geolocator.geocode(query, timeout=6)
+    if not loc:
+        raise ValueError("Manzil topilmadi.")
+    return loc.latitude, loc.longitude, loc.address
+
+
 def stamp_geotag_photo(photo_bytes: bytes, lat: float, lon: float) -> BytesIO:
     """Rasm burchagiga rasmiy kadastr GPS shtampi (koordinata, yer toifasi, manzil, vaqt) tushiradi."""
     img = Image.open(BytesIO(photo_bytes)).convert("RGBA")
@@ -721,43 +597,165 @@ def stamp_geotag_photo(photo_bytes: bytes, lat: float, lon: float) -> BytesIO:
     return out_bio
 
 
-def check_protection_zones(lat: float, lon: float) -> dict:
-    """Nuqta atrofida (100m radiusda) elektr liniyasi, daryo/kanal, magistral yo'l yoki gaz quvurini tekshiradi."""
+# ==============================================================================
+# 4. YER TOIFASI, QIZIL CHIZIQ MUHOFAZA ZONALARI VA KADASTR DEKODERI
+# ==============================================================================
+
+LAND_CATEGORY_UZ = {
+    "farmland": ("🌾 Qishloq xo'jaligi yerlari", "Haydaladigan ekin yeri (Sug'oriladigan / lalmi)"),
+    "orchard": ("🌾 Qishloq xo'jaligi yerlari", "Bog'dorchilik (ko'p yillik daraxtzor)"),
+    "vineyard": ("🌾 Qishloq xo'jaligi yerlari", "Uzumzor"),
+    "meadow": ("🌾 Qishloq xo'jaligi yerlari", "Yaylov va pichanzor"),
+    "farmyard": ("🌾 Qishloq xo'jaligi yerlari", "Qishloq xo'jaligi ishlab chiqarish hududi"),
+    "allotments": ("🌾 Qishloq xo'jaligi yerlari", "Tomorqa / bog'dorchilik uchastkasi"),
+    "residential": ("🏠 Aholi punktlari (Turar-joy)", "Turar-joy zonasi (Mahalla / uy-joy)"),
+    "apartments": ("🏠 Aholi punktlari (Turar-joy)", "Ko'p qavatli turar-joy binosi"),
+    "house": ("🏠 Aholi punktlari (Turar-joy)", "Yakka tartibdagi turar-joy (Hovli)"),
+    "detached": ("🏠 Aholi punktlari (Turar-joy)", "Yakka tartibdagi turar-joy"),
+    "commercial": ("🏢 Noturar-joy (Tijorat)", "Savdo, ofis va xizmat ko'rsatish hududi"),
+    "retail": ("🏢 Noturar-joy (Tijorat)", "Savdo va bozor hududi (Noturar)"),
+    "office": ("🏢 Noturar-joy (Tijorat)", "Ma'muriy / ofis binosi (Noturar)"),
+    "school": ("🏫 Ijtimoiy soha (Noturar)", "Ta'lim muassasasi (Maktab / bog'cha)"),
+    "kindergarten": ("🏫 Ijtimoiy soha (Noturar)", "Maktabgacha ta'lim muassasasi (Noturar)"),
+    "hospital": ("🏥 Ijtimoiy soha (Noturar)", "Tibbiyot muassasasi (Noturar)"),
+    "public": ("🏛 Davlat / Jamoat binosi (Noturar)", "Davlat yoki jamoat tashkiloti"),
+    "mosque": ("🕌 Diniy / Jamoat binosi (Noturar)", "Masjid / ziyoratgoh"),
+    "industrial": ("🏭 Sanoat va ishlab chiqarish (Noturar)", "Sanoat / omborxona zonasi"),
+    "warehouse": ("🏭 Sanoat va ishlab chiqarish (Noturar)", "Omborxona (Noturar)"),
+    "construction": ("🚧 Qurilish ostidagi yerlar", "Yangi qurilish maydoni"),
+    "forest": ("🌲 O'rmon fondi yerlari", "O'rmon va daraxtzorlar"),
+    "water": ("💧 Suv fondi yerlari", "Daryo, kanal, ariq yoki suv ombori"),
+    "riverbank": ("💧 Suv fondi yerlari", "Daryo o'zani va sohil bo'yi hududi"),
+    "park": ("🌳 Umumiy foydalanishdagi yerlar", "Istirohat bog'i / yashil hudud"),
+    "cemetery": ("🕌 Umumiy foydalanishdagi yerlar", "Qabriston hududi"),
+}
+
+
+def detect_land_category(lat: float, lon: float) -> dict:
+    """Jonli Overpass API orqali nuqtaning ma'muriy hududi (Viloyat/Tuman/Mahalla) va yer toifasini aniqlaydi."""
     query = f"""
-    [out:json][timeout:10];
+    [out:json][timeout:14];
+    is_in({lat},{lon})->.a;
     (
-      way(around:100,{lat},{lon})["power"~"line|minor_line"];
-      way(around:80,{lat},{lon})["waterway"~"river|canal|stream"];
-      way(around:60,{lat},{lon})["highway"~"trunk|primary|secondary"];
-      way(around:80,{lat},{lon})["man_made"="pipeline"];
-      way(around:100,{lat},{lon})["railway"];
+      relation.a["boundary"="administrative"];
+      way(around:45,{lat},{lon})["landuse"];
+      relation(around:45,{lat},{lon})["landuse"];
+      way(around:20,{lat},{lon})["building"];
+      way(around:20,{lat},{lon})["amenity"];
+      way(around:60,{lat},{lon})["natural"="water"];
+      way(around:60,{lat},{lon})["waterway"];
+      way(around:40,{lat},{lon})["boundary"="protected_area"];
+    );
+    out tags;
+    """
+    admin_info = {}
+    main_category = None
+    sub_type = None
+    extra_notes = []
+
+    try:
+        r = requests.post("https://overpass-api.de/api/interpreter", data={"data": query}, timeout=14)
+        if r.status_code == 200:
+            for el in r.json().get("elements", []):
+                tags = el.get("tags", {})
+
+                if tags.get("boundary") == "administrative":
+                    lvl = str(tags.get("admin_level", ""))
+                    name = tags.get("name:uz") or tags.get("name")
+                    if name:
+                        if lvl == "4":
+                            admin_info["viloyat"] = name
+                        elif lvl == "6":
+                            admin_info["tuman"] = name
+                        elif lvl in ("8", "9", "10"):
+                            admin_info["mahalla"] = name
+
+                if tags.get("boundary") == "protected_area":
+                    p_name = tags.get("name:uz") or tags.get("name") or "Muhofaza hududi"
+                    extra_notes.append(f"🛡 Muhofaza zonasi: `{p_name}`")
+
+                if not main_category:
+                    key_val = (
+                        tags.get("landuse")
+                        or tags.get("building")
+                        or tags.get("amenity")
+                        or tags.get("natural")
+                    )
+                    if tags.get("waterway") and not key_val:
+                        key_val = "water"
+
+                    if key_val in LAND_CATEGORY_UZ:
+                        main_category, sub_type = LAND_CATEGORY_UZ[key_val]
+                        obj_name = tags.get("name:uz") or tags.get("name")
+                        if obj_name:
+                            sub_type = f"{sub_type} ({obj_name})"
+                    elif "building" in tags:
+                        b_val = tags.get("building")
+                        main_category = "🏘 Aholi punktlari / Qurilish hududi"
+                        sub_type = (
+                            "🏠 Turar-joy binosi"
+                            if b_val in ("yes", "residential", "house", "apartments", "detached")
+                            else f"🏢 Noturar-joy ({b_val})"
+                        )
+    except Exception:
+        pass
+
+    details = []
+    if "viloyat" in admin_info:
+        details.append(f"• 🇺🇿 Viloyat: `{admin_info['viloyat']}`")
+    if "tuman" in admin_info:
+        details.append(f"• 📍 Tuman: `{admin_info['tuman']}`")
+    if "mahalla" in admin_info:
+        details.append(f"• 🏘 Mahalla: `{admin_info['mahalla']}`")
+    details.extend([f"• {n}" for n in extra_notes])
+
+    return {
+        "category": main_category or "❓ Ochiq xaritada toifa belgilanmagan",
+        "sub_type": sub_type or "Aniqlanmadi (yangi o'zlashtirilgan yoki kadastrsiz hudud)",
+        "details": "\n".join(details)
+    }
+
+
+def check_protection_zones(lat: float, lon: float) -> dict:
+    """Nuqta atrofida (150m radiusda) daryo/kanal, ko'prik, elektr liniyasi, magistral yo'l yoki quvurlarni tekshiradi."""
+    query = f"""
+    [out:json][timeout:15];
+    (
+      way(around:150,{lat},{lon})["waterway"];
+      relation(around:150,{lat},{lon})["waterway"];
+      way(around:150,{lat},{lon})["natural"="water"];
+      way(around:120,{lat},{lon})["power"~"line|minor_line"];
+      way(around:100,{lat},{lon})["highway"~"trunk|primary|secondary|tertiary"];
+      way(around:100,{lat},{lon})["bridge"];
+      way(around:100,{lat},{lon})["man_made"="pipeline"];
+      way(around:120,{lat},{lon})["railway"];
     );
     out tags;
     """
     warnings = []
     try:
-        resp = requests.post("https://overpass-api.de/api/interpreter", data={"data": query}, timeout=12)
+        resp = requests.post("https://overpass-api.de/api/interpreter", data={"data": query}, timeout=15)
         if resp.status_code == 200:
             seen = set()
             for el in resp.json().get("elements", []):
                 tags = el.get("tags", {})
-                if "power" in tags and "power" not in seen:
-                    volt = tags.get("voltage", "yuqori kuchlanishli")
-                    warnings.append(f"⚡ **Elektr tarmog'i (LEP):** {volt} V liniya (100 m radiusda) — muhofaza zonasi talab etiladi!")
-                    seen.add("power")
-                elif "waterway" in tags and "waterway" not in seen:
-                    wname = tags.get("name", tags["waterway"])
-                    warnings.append(f"🌊 **Suv obyekti muhofaza zonasi:** {wname} (80 m radiusda) — sohil bo'yi mintaqasi!")
+                if ("waterway" in tags or tags.get("natural") == "water") and "waterway" not in seen:
+                    wname = tags.get("name:uz") or tags.get("name") or tags.get("waterway", "Daryo / kanal")
+                    warnings.append(f"🌊 **Suv fondi / Sohil bo'yi muhofaza zonasi:** {wname} (150 m radiusda) — qurilish va egalik qilish qat'iyan cheklangan!")
                     seen.add("waterway")
-                elif "highway" in tags and "highway" not in seen:
-                    hname = tags.get("ref") or tags.get("name") or "Magistral avtomobil yo'li"
-                    warnings.append(f"🛣 **Yo'l qizil chizig'i:** {hname} (60 m radiusda) — yo'l bo'yi muhofaza zonasi!")
+                elif "power" in tags and "power" not in seen:
+                    volt = tags.get("voltage", "yuqori kuchlanishli")
+                    warnings.append(f"⚡ **Elektr tarmog'i (LEP):** {volt} V liniya (120 m radiusda) — muhofaza zonasi talab etiladi!")
+                    seen.add("power")
+                elif ("highway" in tags or "bridge" in tags) and "highway" not in seen:
+                    hname = tags.get("ref") or tags.get("name:uz") or tags.get("name") or "Avtomobil yo'li / ko'prik"
+                    warnings.append(f"🛣 **Yo'l qizil chizig'i:** {hname} (100 m radiusda) — yo'l bo'yi muhofaza zonasi!")
                     seen.add("highway")
                 elif "man_made" in tags and "pipeline" not in seen:
-                    warnings.append("🔥 **Quvur tarmog'i (Gaz/Suv):** 80 m radiusda magistral quvur aniqlandi!")
+                    warnings.append("🔥 **Quvur tarmog'i (Gaz/Suv):** 100 m radiusda magistral quvur aniqlandi!")
                     seen.add("pipeline")
                 elif "railway" in tags and "railway" not in seen:
-                    warnings.append("🚆 **Temir yo'l muhofaza zonasi:** 100 m radiusda temir yo'l izi mavjud!")
+                    warnings.append("🚆 **Temir yo'l muhofaza zonasi:** 120 m radiusda temir yo'l izi mavjud!")
                     seen.add("railway")
     except Exception:
         pass
@@ -765,14 +763,68 @@ def check_protection_zones(lat: float, lon: float) -> dict:
     return {"has_warnings": len(warnings) > 0, "warnings": warnings}
 
 
+def lookup_cadastre_number(cad_num: str) -> dict:
+    """O'zbekiston kadastr raqamini tahlil qiladi va ochiq geoportallardan uchastka chegarasini qidiradi."""
+    clean = re.sub(r"[^0-9:]", "", cad_num.strip())
+    parts = clean.split(":")
+    if len(parts) < 2:
+        raise ValueError("Kadastr raqami formati noto'g'ri! Misol: 18:14:00:01:02:0123")
+
+    regions = {
+        "01": "Toshkent shahri", "02": "Andijon viloyati", "03": "Buxoro viloyati",
+        "04": "Jizzax viloyati", "05": "Qashqadaryo viloyati", "06": "Navoiy viloyati",
+        "07": "Namangan viloyati", "08": "Samarqand viloyati", "09": "Surxondaryo viloyati",
+        "10": "Sirdaryo viloyati", "11": "Toshkent viloyati", "12": "Farg'ona viloyati",
+        "13": "Xorazm viloyati", "14": "Qoraqalpog'iston Respublikasi",
+        "18": "Qashqadaryo viloyati", "26": "Toshkent shahri"
+    }
+    reg_name = regions.get(parts[0], f"Hudud kodi ({parts[0]})")
+
+    try:
+        url = "https://geoportal.kadastr.uz/arcgis/rest/services/kadastr/MapServer/0/query"
+        params = {
+            "where": f"CAD_NUM='{clean}' OR KADASTR_RAQAMI='{clean}'",
+            "outFields": "*",
+            "outSR": "4326",
+            "f": "json"
+        }
+        r = requests.get(url, params=params, timeout=6)
+        if r.status_code == 200:
+            feats = r.json().get("features", [])
+            if feats and "geometry" in feats[0]:
+                rings = feats[0]["geometry"].get("rings", [[]])[0]
+                pts = [(lat, lon) for lon, lat in rings[:-1]]
+                return {
+                    "found_polygon": True,
+                    "cad_num": clean,
+                    "region": reg_name,
+                    "pts": pts,
+                    "attributes": feats[0].get("attributes", {})
+                }
+    except Exception:
+        pass
+
+    return {
+        "found_polygon": False,
+        "cad_num": clean,
+        "region": reg_name,
+        "zone": parts[1] if len(parts) > 1 else "-",
+        "massiv": parts[2] if len(parts) > 2 else "-",
+        "kvartal": parts[3] if len(parts) > 3 else "-",
+        "uchastka": parts[-1]
+    }
+
+
+# ==============================================================================
+# 5. BARQAROR GEMINI AI EKSPERT VA JONLI LEX.UZ QIDIRUV (RAG TIZIMI)
+# ==============================================================================
+
 def ask_gemini_kadastr(prompt: str, image_bytes: bytes = None, chat_history: list = None, extra_context: str = None) -> str:
-    """Tezkor va barqaror Gemini API: yangi va stabil modellar zanjiri bilan 503 xatosini chetlab o'tadi."""
-    import time
+    """Tezkor va barqaror Gemini API: 503 xatosida avtomatik stabil modellarga o'tadi."""
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         return "⚠️ Serverda `GEMINI_API_KEY` sozlanmagan. Admin bilan bog'laning."
 
-    # Yangi modellar 503 bersa, darhol stabil va tezkor 2.5-flash / 2.0-flash modellariga o'tadi
     models = [
         "gemini-3.8-flash-lite",
         "gemini-2.5-flash",
@@ -824,7 +876,7 @@ def ask_gemini_kadastr(prompt: str, image_bytes: bytes = None, chat_history: lis
                 return data["candidates"][0]["content"]["parts"][0]["text"]
             last_error = f"({resp.status_code})"
             if resp.status_code in (400, 404, 429, 500, 503):
-                time.sleep(0.5)
+                time.sleep(0.4)
                 continue
         except Exception:
             last_error = "(timeout)"
@@ -832,12 +884,13 @@ def ask_gemini_kadastr(prompt: str, image_bytes: bytes = None, chat_history: lis
 
     return f"⏳ AI serverlari vaqtincha band {last_error}. 10 soniyadan keyin qayta yozing."
 
+
 CORE_LEX_DOCS = [
     {
         "keywords": ["937", "o'zboshimcha", "o'zboshimchalik", "e'tirof", "kadastrsiz", "uy-joy"],
         "title": "O'RQ-937-son Qonun (05.08.2024) — O'zboshimchalik bilan egallab olingan yer uchastkalariga hamda ularda qurilgan binolar va inshootlarga bo'lgan huquqlarni e'tirof etish to'g'risida",
         "url": "https://lex.uz/uz/docs/-7050339",
-        "summary": "2018-yil 1-maygacha yakka tartibdagi uy-joy qurilgan o'zboshimchalik yerlariga ijara huquqi va binolarga mulk huquqini e'tirof etish tartibini belgilaydi."
+        "summary": "2018-yil 1-maygacha yakka tartibdagi uy-joy qurilgan o'zboshimchalik yerlariga ijara huquqi va binolarga mulk huquqini e'tirof etish tartibi va 3-moddadagi e'tirof shartlarini belgilaydi."
     },
     {
         "keywords": ["192", "kosmik", "monitoring", "noqonuniy", "sun'iy yo'ldosh", "uzcosmos"],
@@ -881,7 +934,6 @@ def search_lex_uz_and_rag(query: str) -> dict:
         if any(kw in q_low for kw in doc["keywords"]):
             matched_docs.append(doc)
 
-    # Jonli Lex.uz qidiruv sahifasidan qo'shimcha natijalarni olishga urinish
     search_url = f"https://lex.uz/uz/search/all?searchtitle={quote(query)}"
     try:
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
@@ -924,7 +976,9 @@ def search_lex_uz_and_rag(query: str) -> dict:
     }
 
 
-# --- PDF BIRLASHTIRISH VA KERAKSIZ VARAQLARNI O'CHIRISH ---
+# ==============================================================================
+# 6. PDF BIRLASHTIRISH VA KERAKSIZ VARAQLARNI O'CHIRISH
+# ==============================================================================
 
 def parse_page_numbers(spec: str, total_pages: int) -> set[int]:
     """'2, 4-6' ko'rinishidagi matndan 0-indeksli sahifa raqamlarini ajratib oladi."""
@@ -951,10 +1005,7 @@ def get_pdf_page_count(pdf_path: str) -> int:
 
 
 def merge_pdf_files(pdf_items: list[dict], out_pdf_path: str) -> int:
-    """
-    pdf_items: [{"path": "...", "skip_pages": {0, 3}}, ...]
-    Keraksiz sahifalarni tashlab, qolganlarini bitta PDF ga birlashtiradi.
-    """
+    """Keraksiz sahifalarni tashlab, qolganlarini bitta PDF ga birlashtiradi."""
     from pypdf import PdfReader, PdfWriter
 
     writer = PdfWriter()
