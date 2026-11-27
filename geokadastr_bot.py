@@ -141,8 +141,11 @@ def main_menu(lang: str = "uz") -> ReplyKeyboardMarkup:
     )
 
 
+FREE_MODE = True  # True = hamma uchun bepul | False = kunlik 5 ta limit va VIP pullik tizim yoqiladi
+
+
 def check_access(uid: int) -> bool:
-    if uid == ADMIN_ID:
+    if FREE_MODE or uid == ADMIN_ID:
         return True
     u = db.get_user(uid)
     if u["is_vip"] == 1:
