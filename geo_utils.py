@@ -9,6 +9,7 @@ import pandas as pd
 import geopandas as gpd
 from io import BytesIO
 from datetime import datetime
+from urllib.parse import quote
 from PIL import Image, ImageDraw, ImageFont
 from pyproj import Transformer
 from geographiclib.geodesic import Geodesic
@@ -764,8 +765,8 @@ def check_protection_zones(lat: float, lon: float) -> dict:
     return {"has_warnings": len(warnings) > 0, "warnings": warnings}
 
 
-def ask_gemini_kadastr(prompt: str, image_bytes: bytes = None, chat_history: list = None) -> str:
-    """Tezkor Gemini API: 2-4 soniyada qisqa, aniq va suhbat tarixi bilan javob beradi."""
+def ask_gemini_kadastr(prompt: str, image_bytes: bytes = None, chat_history: list = None, extra_context: str = None) -> str:
+    """Tezkor Gemini API: 2-4 soniyada qisqa, aniq va suhbat tarixi / RAG kontekst bilan javob beradi."""
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         return "⚠️ Serverda `GEMINI_API_KEY` sozlanmagan. Admin bilan bog'laning."
@@ -774,7 +775,7 @@ def ask_gemini_kadastr(prompt: str, image_bytes: bytes = None, chat_history: lis
     system_instruction = (
         "Sen O'zbekiston kadastr va geodeziya bo'yicha tezkor AI ekspertsan (@kadastr_geo_bot). "
         "Salomga samimiy alik ol. Javoblarni o'zbek tilida, lo'nda, aniq fakt va qonun moddalari "
-        "(Yer kodeksi, O'RQ-937) bilan qisqa punktlar ko'rinishida yoz."
+        "(Yer kodeksi, O'RQ-937, VMQ-192, O'RQ-649, O'RQ-171) bilan qisqa punktlar ko'rinishida yoz."
     )
 
     contents = []
@@ -785,7 +786,8 @@ def ask_gemini_kadastr(prompt: str, image_bytes: bytes = None, chat_history: lis
                 "parts": [{"text": turn["text"][:600]}]
             })
 
-    current_parts = [{"text": prompt}]
+    full_prompt = f"{extra_context}\n\nFoydalanuvchi so'rovi: {prompt}" if extra_context else prompt
+    current_parts = [{"text": full_prompt}]
     if image_bytes:
         b64_img = base64.b64encode(image_bytes).decode("utf-8")
         current_parts.append({
@@ -800,7 +802,7 @@ def ask_gemini_kadastr(prompt: str, image_bytes: bytes = None, chat_history: lis
         "system_instruction": {"parts": [{"text": system_instruction}]},
         "contents": contents,
         "generationConfig": {
-            "maxOutputTokens": 800,
+            "maxOutputTokens": 850,
             "temperature": 0.4
         }
     }
@@ -821,6 +823,100 @@ def ask_gemini_kadastr(prompt: str, image_bytes: bytes = None, chat_history: lis
             continue
 
     return f"⏳ AI serverlari vaqtincha band {last_error}. 10 soniyadan keyin qayta yozing."
+
+
+# --- JONLI LEX.UZ QIDIRUV + AI RAG TAHLIL ---
+
+CORE_LEX_DOCS = [
+    {
+        "keywords": ["937", "o'zboshimcha", "o'zboshimchalik", "e'tirof", "kadastrsiz", "uy-joy"],
+        "title": "O'RQ-937-son Qonun (05.08.2024) — O'zboshimchalik bilan egallab olingan yer uchastkalariga hamda ularda qurilgan binolar va inshootlarga bo'lgan huquqlarni e'tirof etish to'g'risida",
+        "url": "https://lex.uz/uz/docs/-7050339",
+        "summary": "2018-yil 1-maygacha yakka tartibdagi uy-joy qurilgan o'zboshimchalik yerlariga ijara huquqi va binolarga mulk huquqini e'tirof etish tartibini belgilaydi."
+    },
+    {
+        "keywords": ["192", "kosmik", "monitoring", "noqonuniy", "sun'iy yo'ldosh", "uzcosmos"],
+        "title": "VMQ-192-son Qaror — Davlat kosmik monitoringini amalga oshirish va noqonuniy qurilishlarni aniqlash tartibi",
+        "url": "https://lex.uz/uz/docs/-5964266",
+        "summary": "Kosmik suratlar orqali yer uchastkalarini o'zboshimchalik bilan egallash va noqonuniy qurilmalarni aniqlash hamda kadastr organlariga yuborish tartibi."
+    },
+    {
+        "keywords": ["yer kodeksi", "kodeks", "yer toifasi", "toifa", "qishloq xo'jaligi", "sug'oriladigan"],
+        "title": "O'zbekiston Respublikasining Yer kodeksi",
+        "url": "https://lex.uz/uz/docs/-152653",
+        "summary": "Yer fondi toifalari (8 ta toifa), yer uchastkalarini berish, olib qo'yish, yer tuzish va yer nazorati qoidalari."
+    },
+    {
+        "keywords": ["649", "geodeziya", "kartografiya", "koordinata", "wgs", "sk-42", "gnss"],
+        "title": "O'RQ-649-son Qonun (02.07.2020) — Geodeziya va kartografiya faoliyati to'g'risida",
+        "url": "https://lex.uz/uz/docs/-4880229",
+        "summary": "Davlat geodeziya tarmoqlari, koordinatalar tizimi, topografik syomka va kartografik ishlarni bajarish talablari."
+    },
+    {
+        "keywords": ["171", "davlat yer kadastri", "kadastr", "hisobga olish"],
+        "title": "O'RQ-171-son Qonun — Davlat yer kadastri to'g'risida",
+        "url": "https://lex.uz/uz/docs/-63452",
+        "summary": "Davlat yer kadastrini yuritish, yerlarni sifat va miqdor jihatidan baholash hamda kadastr hujjatlarini rasmiylashtirish."
+    },
+    {
+        "keywords": ["463", "kadastr pasporti", "pasport", "ko'chmas mulk", "davlat xizmatlari"],
+        "title": "VMQ-463-son Qaror — Ko'chmas mulk obyektlariga kadastr pasportini berish bo'yicha davlat xizmatlari ko'rsatish tartibi",
+        "url": "https://lex.uz/uz/docs/-4977684",
+        "summary": "Kadastr pasportini shakllantirish muddatlari, to'lov miqdorlari va my.gov.uz / DXM orqali ariza berish tartibi."
+    }
+]
+
+
+def search_lex_uz_and_rag(query: str) -> dict:
+    """Lex.uz saytidan jonli qidiruv qiladi, asosiy kadastr bazasi bilan birlashtiradi va AI RAG tahlil beradi."""
+    q_low = query.lower()
+    matched_docs = []
+
+    for doc in CORE_LEX_DOCS:
+        if any(kw in q_low for kw in doc["keywords"]):
+            matched_docs.append(doc)
+
+    # Jonli Lex.uz qidiruv sahifasidan qo'shimcha natijalarni olishga urinish
+    search_url = f"https://lex.uz/uz/search/all?searchtitle={quote(query)}"
+    try:
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+        r = requests.get(search_url, headers=headers, timeout=6)
+        if r.status_code == 200:
+            found_links = re.findall(r'href="(/uz/docs/-?\d+)"[^>]*>([^<]{15,180})<', r.text)
+            seen_urls = {d["url"] for d in matched_docs}
+            for path, title in found_links[:4]:
+                full_url = f"https://lex.uz{path}"
+                clean_title = re.sub(r"\s+", " ", title).strip()
+                if full_url not in seen_urls and not clean_title.isdigit():
+                    matched_docs.append({
+                        "title": clean_title,
+                        "url": full_url,
+                        "summary": "Lex.uz rasmiy bazasidan topilgan hujjat."
+                    })
+                    seen_urls.add(full_url)
+    except Exception:
+        pass
+
+    if not matched_docs:
+        matched_docs.append({
+            "title": f"Lex.uz bo'yicha qidiruv natijalari: «{query}»",
+            "url": search_url,
+            "summary": "To'liq ro'yxatni ko'rish uchun Lex.uz havolasini oching."
+        })
+
+    rag_context = "Lex.uz dan topilgan tegishli normativ hujjatlar:\n" + "\n".join(
+        [f"- {d['title']}: {d['summary']} ({d['url']})" for d in matched_docs[:4]]
+    )
+    ai_analysis = ask_gemini_kadastr(
+        prompt=f"Ushbu savol bo'yicha O'zbekiston qonunchiligi va yuqoridagi Lex.uz hujjatlariga asoslanib aniq huquqiy-amaliy tushuntirish ber: {query}",
+        extra_context=rag_context
+    )
+
+    return {
+        "docs": matched_docs[:4],
+        "search_url": search_url,
+        "ai_analysis": ai_analysis
+    }
 
 
 # --- PDF BIRLASHTIRISH VA KERAKSIZ VARAQLARNI O'CHIRISH ---
