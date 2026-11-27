@@ -1,5 +1,6 @@
 import os
 import re
+import logging
 import time
 import math
 import base64
@@ -19,6 +20,8 @@ from shapely.ops import polygonize, unary_union
 from geopy.geocoders import Nominatim
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+logger = logging.getLogger(__name__)
 
 
 # ==============================================================================
@@ -1079,79 +1082,183 @@ def lookup_cadastre_number(cad_num: str) -> dict:
 # 6. BARQAROR GEMINI AI EKSPERT VA JONLI LEX.UZ QIDIRUV (RAG TIZIMI)
 # ==============================================================================
 
-# Modellar zanjiri. Render'da GEMINI_MODELS o'zgaruvchisi orqali (vergul bilan) almashtirish mumkin,
-# masalan: GEMINI_MODELS=gemini-2.5-flash-lite,gemini-2.5-flash,gemini-2.0-flash
 _DEFAULT_GEMINI_MODELS = "gemini-2.5-flash-lite,gemini-2.5-flash,gemini-2.0-flash"
+_GEMINI_MODEL_CACHE = {"ts": 0.0, "models": []}
+
+_GEMINI_SYSTEM_PROMPT = (
+    "Sen O'zbekiston kadastr va geodeziya bo'yicha tezkor AI ekspertsan (@kadastr_geo_bot). "
+    "Salomga samimiy alik ol. Javoblarni o'zbek tilida, lo'nda, aniq fakt va qonun moddalari "
+    "(Yer kodeksi, O'RQ-937, VMQ-192, O'RQ-649, O'RQ-171) bilan qisqa punktlar ko'rinishida yoz."
+)
 
 
-def _gemini_models() -> list:
-    raw = os.getenv("GEMINI_MODELS", _DEFAULT_GEMINI_MODELS)
-    return [m.strip() for m in raw.split(",") if m.strip()]
+def _discover_gemini_models(api_key: str) -> list:
+    """Google'dan haqiqatan mavjud generateContent modellarini oladi (1 soat keshlanadi)."""
+    if _GEMINI_MODEL_CACHE["models"] and time.time() - _GEMINI_MODEL_CACHE["ts"] < 3600:
+        return _GEMINI_MODEL_CACHE["models"]
+    try:
+        r = requests.get(
+            "https://generativelanguage.googleapis.com/v1beta/models",
+            params={"key": api_key, "pageSize": 100},
+            timeout=10,
+        )
+        if r.status_code != 200:
+            logger.warning("Gemini ListModels -> %s: %s", r.status_code, r.text[:300])
+            return []
+        names = []
+        bad = ("image", "tts", "embedding", "live", "audio", "robotics", "computer", "aqa", "learnlm")
+        for m in r.json().get("models", []):
+            name = m.get("name", "").replace("models/", "")
+            methods = m.get("supportedGenerationMethods", [])
+            if (
+                name.startswith("gemini")
+                and "generateContent" in methods
+                and "flash" in name
+                and not any(b in name for b in bad)
+            ):
+                names.append(name)
+        # Barqarorlar (preview/exp bo'lmaganlar) va lite modellar oldinda
+        names.sort(key=lambda n: (("preview" in n or "exp" in n), "lite" not in n, n))
+        names = names[:5]
+        _GEMINI_MODEL_CACHE.update({"ts": time.time(), "models": names})
+        return names
+    except Exception as e:
+        logger.warning("Gemini ListModels xatosi: %s", e)
+        return []
+
+
+def _gemini_models(api_key: str) -> list:
+    env = os.getenv("GEMINI_MODELS", "").strip()
+    if env:
+        return [m.strip() for m in env.split(",") if m.strip()]
+    found = _discover_gemini_models(api_key)
+    return found or [m.strip() for m in _DEFAULT_GEMINI_MODELS.split(",")]
+
+
+def _ask_fallback_ai(system_instruction: str, chat_history: list, full_prompt: str, image_bytes: bytes = None):
+    """
+    Zaxira AI (OpenAI-mos API: Groq, OpenRouter, OpenAI, DeepSeek ...).
+    Muhit o'zgaruvchilari: FALLBACK_API_KEY, FALLBACK_BASE_URL, FALLBACK_MODEL.
+    Rasm tahlili faqat FALLBACK_VISION=1 bo'lsa (model rasm qo'llab-quvvatlasa) yuboriladi.
+    """
+    key = os.getenv("FALLBACK_API_KEY", "").strip()
+    base = os.getenv("FALLBACK_BASE_URL", "").strip().rstrip("/")
+    model = os.getenv("FALLBACK_MODEL", "").strip()
+    if not (key and base and model):
+        return None
+
+    messages = [{"role": "system", "content": system_instruction}]
+    for turn in (chat_history or [])[-4:]:
+        role = "assistant" if turn.get("role") == "model" else "user"
+        messages.append({"role": role, "content": turn["text"][:600]})
+
+    if image_bytes and os.getenv("FALLBACK_VISION", "0") == "1":
+        b64 = base64.b64encode(image_bytes).decode("utf-8")
+        user_content = [
+            {"type": "text", "text": full_prompt},
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+        ]
+    else:
+        user_content = full_prompt
+        if image_bytes:
+            user_content += "\n\n(Eslatma: foydalanuvchi rasm yuborgan, lekin hozir rasmni tahlil qila olmayman.)"
+    messages.append({"role": "user", "content": user_content})
+
+    try:
+        resp = requests.post(
+            f"{base}/chat/completions",
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+            json={"model": model, "messages": messages, "max_tokens": 900, "temperature": 0.4},
+            timeout=25,
+        )
+        if resp.status_code == 200:
+            text = resp.json()["choices"][0]["message"]["content"]
+            return (text or "").strip() or None
+        logger.warning("Zaxira AI -> %s: %s", resp.status_code, resp.text[:300])
+    except Exception as e:
+        logger.warning("Zaxira AI xatosi: %s", e)
+    return None
 
 
 def ask_gemini_kadastr(prompt: str, image_bytes: bytes = None, chat_history: list = None, extra_context: str = None) -> str:
-    """Tezkor va barqaror Gemini API: 503 xatosida avtomatik keyingi modelga o'tadi."""
+    """Gemini API: mavjud modellarni o'zi aniqlaydi, xatoni logga yozadi, 503/429 da keyingi modelga, so'ng zaxira AI ga o'tadi."""
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        return "⚠️ Serverda `GEMINI_API_KEY` sozlanmagan. Admin bilan bog'laning."
+    system_instruction = _GEMINI_SYSTEM_PROMPT
 
-    models = _gemini_models()
-    system_instruction = (
-        "Sen O'zbekiston kadastr va geodeziya bo'yicha tezkor AI ekspertsan (@kadastr_geo_bot). "
-        "Salomga samimiy alik ol. Javoblarni o'zbek tilida, lo'nda, aniq fakt va qonun moddalari "
-        "(Yer kodeksi, O'RQ-937, VMQ-192, O'RQ-649, O'RQ-171) bilan qisqa punktlar ko'rinishida yoz."
-    )
+    full_prompt = f"{extra_context}\n\nFoydalanuvchi so'rovi: {prompt}" if extra_context else prompt
+
+    if not api_key:
+        fb = _ask_fallback_ai(system_instruction, chat_history, full_prompt, image_bytes)
+        if fb:
+            return fb
+        return "⚠️ Serverda `GEMINI_API_KEY` sozlanmagan. Admin bilan bog'laning."
 
     contents = []
     if chat_history:
         for turn in chat_history[-4:]:
-            contents.append({
-                "role": turn["role"],
-                "parts": [{"text": turn["text"][:600]}]
-            })
+            contents.append({"role": turn["role"], "parts": [{"text": turn["text"][:600]}]})
 
-    full_prompt = f"{extra_context}\n\nFoydalanuvchi so'rovi: {prompt}" if extra_context else prompt
     current_parts = [{"text": full_prompt}]
     if image_bytes:
-        b64_img = base64.b64encode(image_bytes).decode("utf-8")
         current_parts.append({
-            "inline_data": {
-                "mime_type": "image/jpeg",
-                "data": b64_img
-            }
+            "inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(image_bytes).decode("utf-8")}
         })
     contents.append({"role": "user", "parts": current_parts})
 
     payload = {
         "system_instruction": {"parts": [{"text": system_instruction}]},
         "contents": contents,
-        "generationConfig": {
-            "maxOutputTokens": 850,
-            "temperature": 0.4
-        }
+        "generationConfig": {"maxOutputTokens": 900, "temperature": 0.4},
     }
 
     last_error = ""
-    for model_name in models:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-        try:
-            resp = requests.post(url, json=payload, timeout=12)
-            if resp.status_code == 200:
-                data = resp.json()
-                try:
-                    return data["candidates"][0]["content"]["parts"][0]["text"]
-                except (KeyError, IndexError):
-                    last_error = "(bo'sh javob)"
-                    continue
-            last_error = f"({resp.status_code})"
-            if resp.status_code in (400, 404, 429, 500, 503):
-                time.sleep(0.4)
-                continue
-        except Exception:
-            last_error = "(timeout)"
-            continue
+    key_invalid = False
+    for model_name in _gemini_models(api_key):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+        for attempt in range(2):
+            try:
+                resp = requests.post(url, params={"key": api_key}, json=payload, timeout=25)
+            except requests.Timeout:
+                last_error = f"({model_name}: timeout)"
+                logger.warning("Gemini %s timeout", model_name)
+                break
+            except Exception as e:
+                last_error = f"({model_name}: tarmoq xatosi)"
+                logger.warning("Gemini %s tarmoq xatosi: %s", model_name, e)
+                break
 
-    return f"⏳ AI serverlari vaqtincha band {last_error}. 10 soniyadan keyin qayta yozing."
+            if resp.status_code == 200:
+                try:
+                    parts = resp.json()["candidates"][0]["content"]["parts"]
+                    text = "".join(p.get("text", "") for p in parts).strip()
+                    if text:
+                        return text
+                    last_error = f"({model_name}: bo'sh javob)"
+                except (KeyError, IndexError, ValueError):
+                    last_error = f"({model_name}: javob bloklandi)"
+                break
+
+            logger.warning("Gemini %s -> %s: %s", model_name, resp.status_code, resp.text[:300])
+            last_error = f"({model_name}: {resp.status_code})"
+
+            if resp.status_code in (401, 403):
+                key_invalid = True
+                break
+            if resp.status_code == 503 and attempt == 0:
+                time.sleep(1.2)
+                continue
+            break  # 400/404/429/500 -> keyingi modelga
+        if key_invalid:
+            break
+
+    fallback = _ask_fallback_ai(system_instruction, chat_history, full_prompt, image_bytes)
+    if fallback:
+        return fallback
+
+    if key_invalid:
+        return ("⚠️ Gemini API kaliti yaroqsiz yoki ruxsat yo'q. "
+                "Admin `GEMINI_API_KEY` ni tekshirsin (Render → Environment).")
+    return f"⏳ AI serverlari vaqtincha band {last_error}. Birozdan so'ng qayta yozing."
 
 
 CORE_LEX_DOCS = [
