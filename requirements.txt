@@ -13,3 +13,4 @@ fiona
 requests
 geopy
 Pillow
+pypdf
