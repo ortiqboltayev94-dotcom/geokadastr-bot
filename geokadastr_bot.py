@@ -84,7 +84,7 @@ TEXTS = {
         "btn_buf": "⭕ Bufer zonasi",
         "btn_addr": "🔎 Manzil ➔ Koordinata",
         "btn_pdf": "📑 PDF birlashtirish",
-        "btn_vip": "💎 VIP / Profil",
+        "btn_vip": "Profil",
         "btn_lang": "🌐 Til / Язык",
         "limit_reached": (
             "⚠️ **Kunlik bepul limit (5/5) tugadi!**\n\n"
@@ -109,7 +109,7 @@ TEXTS = {
         "btn_buf": "⭕ Буферная зона",
         "btn_addr": "🔎 Адрес ➔ Координаты",
         "btn_pdf": "📑 Объединить PDF",
-        "btn_vip": "💎 VIP / Профиль",
+        "btn_vip": "Профиль",
         "btn_lang": "🌐 Til / Язык",
         "limit_reached": "⚠️ **Дневной бесплатный лимит (5/5) исчерпан!**\n\nАктивируйте **💎 VIP / Профиль**.",
     },
@@ -143,6 +143,7 @@ def main_menu(lang: str = "uz") -> ReplyKeyboardMarkup:
 
 FREE_MODE = True  # True = hamma uchun bepul | False = kunlik 5 ta limit va VIP pullik tizim yoqiladi
 
+FREE_MODE = True
 
 def check_access(uid: int) -> bool:
     if FREE_MODE or uid == ADMIN_ID:
@@ -234,14 +235,37 @@ async def cmd_admin_stats(message: types.Message):
 
 # --- BARCHA MENYU TUGMALARI (FSM HOLATLARIDAN OLDIN TURISHI SHART) ---
 @dp.message(F.text.in_([TEXTS["uz"]["btn_vip"], TEXTS["ru"]["btn_vip"], "💎 VIP Obuna / Profil"]))
+@dp.message(F.text.in_([TEXTS["uz"]["btn_vip"], TEXTS["ru"]["btn_vip"], "💎 VIP / Profil", "💎 VIP Obuna / Profil"]))
 async def show_vip(message: types.Message, state: FSMContext):
     await state.clear()
     uid = message.from_user.id
     db.register_user(uid, message.from_user.full_name, message.from_user.username)
     u = db.get_user(uid)
+
+    if FREE_MODE:
+        await message.answer(
+            f"👤 **Foydalanuvchi profili**\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"🆔 **ID raqam:** `{uid}`\n"
+            f"📊 **Jami so'rovlar:** `{u.get('total_requests', 0)}` ta\n"
+            f"🛰 **Tizim holati:** Faol (@kadastr_geo_bot)",
+            parse_mode="Markdown",
+        )
+        return
+
     status = "💎 VIP (Cheksiz)" if (u["is_vip"] == 1 or uid == ADMIN_ID) else f"🆓 Bepul ({u['daily_count']}/5)"
     kb = InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text="💳 VIP sotib olish (Avtomatik)", callback_data="buy_vip_auto")]]
+    )
+    await message.answer(
+        f"👤 **Profil ID:** `{uid}`\n"
+        f"📊 **Tarif:** {status}\n\n"
+        f"💎 **VIP imkoniyatlari:**\n"
+        f"• Kunlik 5 ta cheklov olib tashlanadi (Cheksiz)\n"
+        f"• AI Kadastr Ekspert, Lex.uz RAG, DXF, RTK, Uchastka bo'lish, GeoTag va PDF\n"
+        f"• To'lovdan so'ng 5 soniyada avtomatik faollashadi!",
+        reply_markup=kb,
+        parse_mode="Markdown",
     )
     await message.answer(
         f"👤 **Profil ID:** `{uid}`\n"
