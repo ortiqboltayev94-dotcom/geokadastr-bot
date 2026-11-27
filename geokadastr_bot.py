@@ -53,6 +53,7 @@ class GeoStates(StatesGroup):
     waiting_geotag_photo = State()
     waiting_ai = State()
     waiting_pdf_merge = State()
+    waiting_lex = State()
 
 
 TEXTS = {
@@ -62,6 +63,7 @@ TEXTS = {
             "Barcha kadastr, geodeziya va sun'iy intellekt vositalari bir joyda:\n"
             "• 🛰 Lokatsiya tahlili + Yer toifasi + Qizil chiziq tekshiruvi\n"
             "• 🤖 AI Kadastr Ekspert (Suhbat xotirasi + hujjat/rasm tahlili)\n"
+            "• 📚 Lex.uz Qonun / Qarorlar (Jonli qidiruv + AI RAG tahlil)\n"
             "• 🏢 Kadastr raqami bo'yicha qidiruv\n"
             "• 📡 GNSS/RTK (.csv/.txt/.dat) ➔ AutoCAD DXF\n"
             "• ✂️ Uchastkani teng bo'laklarga bo'lish\n"
@@ -71,6 +73,7 @@ TEXTS = {
         ),
         "btn_loc": "📍 Lokatsiya (Tahlil + Qizil chiziq)",
         "btn_ai": "🤖 AI Kadastr Ekspert",
+        "btn_lex": "📚 Lex.uz Qonun / Qaror",
         "btn_cad": "🏢 Kadastr raqami",
         "btn_coord": "🔄 Koordinata konvertor",
         "btn_poly": "📐 Poligon & DXF / Vedomost",
@@ -95,6 +98,7 @@ TEXTS = {
         ),
         "btn_loc": "📍 Локация (Анализ + Красная линия)",
         "btn_ai": "🤖 AI Кадастр Эксперт",
+        "btn_lex": "📚 Lex.uz Законы / Решения",
         "btn_cad": "🏢 Кадастровый номер",
         "btn_coord": "🔄 Конвертер координат",
         "btn_poly": "📐 Полигон & DXF / Ведомость",
@@ -125,13 +129,13 @@ def main_menu(lang: str = "uz") -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text=t["btn_loc"], request_location=True)],
-            [KeyboardButton(text=t["btn_ai"]), KeyboardButton(text=t["btn_cad"])],
-            [KeyboardButton(text=t["btn_coord"]), KeyboardButton(text=t["btn_poly"])],
-            [KeyboardButton(text=t["btn_split"]), KeyboardButton(text=t["btn_rtk"])],
-            [KeyboardButton(text=t["btn_geotag"]), KeyboardButton(text=t["btn_dist"])],
-            [KeyboardButton(text=t["btn_buf"]), KeyboardButton(text=t["btn_addr"])],
-            [KeyboardButton(text=t["btn_pdf"]), KeyboardButton(text=t["btn_vip"])],
-            [KeyboardButton(text=t["btn_lang"])],
+            [KeyboardButton(text=t["btn_ai"]), KeyboardButton(text=t["btn_lex"])],
+            [KeyboardButton(text=t["btn_cad"]), KeyboardButton(text=t["btn_coord"])],
+            [KeyboardButton(text=t["btn_poly"]), KeyboardButton(text=t["btn_split"])],
+            [KeyboardButton(text=t["btn_rtk"]), KeyboardButton(text=t["btn_geotag"])],
+            [KeyboardButton(text=t["btn_dist"]), KeyboardButton(text=t["btn_buf"])],
+            [KeyboardButton(text=t["btn_addr"]), KeyboardButton(text=t["btn_pdf"])],
+            [KeyboardButton(text=t["btn_vip"]), KeyboardButton(text=t["btn_lang"])],
         ],
         resize_keyboard=True,
     )
@@ -241,7 +245,7 @@ async def show_vip(message: types.Message, state: FSMContext):
         f"📊 **Tarif:** {status}\n\n"
         f"💎 **VIP imkoniyatlari:**\n"
         f"• Kunlik 5 ta cheklov olib tashlanadi (Cheksiz)\n"
-        f"• AI Kadastr Ekspert, DXF, RTK, Uchastka bo'lish, GeoTag va PDF\n"
+        f"• AI Kadastr Ekspert, Lex.uz RAG, DXF, RTK, Uchastka bo'lish, GeoTag va PDF\n"
         f"• To'lovdan so'ng 5 soniyada avtomatik faollashadi!",
         reply_markup=kb,
         parse_mode="Markdown",
@@ -285,6 +289,73 @@ async def ask_ai_mode(message: types.Message, state: FSMContext):
 async def cb_clear_ai_history(callback: types.CallbackQuery):
     USER_AI_HISTORY[callback.from_user.id] = []
     await callback.answer("🧹 Suhbat tarixi tozalandi! Yangi mavzudan boshlashingiz mumkin.", show_alert=True)
+
+
+# --- LEX.UZ QIDIRUV + RAG TUGMASI ---
+@dp.message(F.text.in_([TEXTS["uz"]["btn_lex"], TEXTS["ru"]["btn_lex"]]))
+async def ask_lex_mode(message: types.Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(GeoStates.waiting_lex)
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="📜 O'RQ-937", callback_data="lex_q:O'RQ-937"),
+                InlineKeyboardButton(text="🛰 VMQ-192", callback_data="lex_q:VMQ-192"),
+            ],
+            [
+                InlineKeyboardButton(text="📗 Yer kodeksi", callback_data="lex_q:Yer kodeksi"),
+                InlineKeyboardButton(text="📐 O'RQ-649", callback_data="lex_q:O'RQ-649"),
+            ],
+            [
+                InlineKeyboardButton(text="🪪 Kadastr pasporti (VMQ-463)", callback_data="lex_q:VMQ-463 kadastr pasporti"),
+            ],
+        ]
+    )
+    await message.answer(
+        "📚 **Lex.uz Qonun va Qarorlar (Jonli Qidiruv + AI RAG Tahlil)**\n\n"
+        "Quyidagi tezkor hujjatlardan birini tanlang yoki **istalgan qonun/qaror raqami yoxud kalit so‘zni yozing** "
+        "(masalan: `O'RQ-937`, `yer toifasini o'zgartirish`, `qizil chiziq`):",
+        reply_markup=kb,
+        parse_mode="Markdown",
+    )
+
+
+@dp.callback_query(F.data.startswith("lex_q:"))
+async def cb_lex_quick(callback: types.CallbackQuery, state: FSMContext):
+    query = callback.data.split(":", 1)[1]
+    await callback.answer("🔍 Lex.uz dan qidirilmoqda...")
+    await run_lex_rag_search(callback.message, callback.from_user.id, query)
+
+
+@dp.message(GeoStates.waiting_lex)
+async def process_lex_text(message: types.Message, state: FSMContext):
+    await run_lex_rag_search(message, message.from_user.id, message.text.strip())
+
+
+async def run_lex_rag_search(target_msg: types.Message, uid: int, query: str):
+    t, _ = t_user(uid)
+    if not check_access(uid):
+        await target_msg.answer(t["limit_reached"], parse_mode="Markdown")
+        return
+
+    wait_msg = await target_msg.answer(f"🔎 **Lex.uz** bazasidan «`{query}`» qidirilmoqda va AI tahlil tayyorlanmoqda...", parse_mode="Markdown")
+    loop = asyncio.get_running_loop()
+    res = await loop.run_in_executor(None, gu.search_lex_uz_and_rag, query)
+
+    docs_lines = []
+    for idx, d in enumerate(res["docs"], start=1):
+        docs_lines.append(f"{idx}. [{d['title']}]({d['url']})")
+    docs_block = "\n".join(docs_lines)
+
+    reply_text = (
+        f"📚 **LEX.UZ NORMATIV HUJJATLAR:**\n"
+        f"{docs_block}\n\n"
+        f"🤖 **AI HUQUQIY-AMALIY TAHLIL:**\n"
+        f"{res['ai_analysis']}"
+    )
+    await wait_msg.delete()
+    await target_msg.answer(reply_text, parse_mode="Markdown", disable_web_page_preview=True)
+    db.increment_usage(uid)
 
 
 @dp.message(F.text.in_([TEXTS["uz"]["btn_cad"], TEXTS["ru"]["btn_cad"]]))
@@ -373,7 +444,7 @@ async def ask_distance(message: types.Message, state: FSMContext):
     await state.clear()
     await state.set_state(GeoStates.waiting_distance)
     await message.answer(
-        "📏 **2 ta nuqta koordinatasini** 2 qator qilib yuboring:\n\n"
+        "📏 **2 ta nuqta koordinatasini** 2 qatorda yoki bitta qatorda yuboring:\n\n"
         "`38.97810, 66.86300`\n"
         "`38.98250, 66.86910`",
         parse_mode="Markdown",
@@ -565,7 +636,7 @@ async def process_ai_photo(message: types.Message, state: FSMContext):
 
     history.append({"role": "user", "text": f"[Rasm yuborildi] {user_prompt}"})
     history.append({"role": "model", "text": reply})
-    USER_AI_HISTORY[uid] = history[-12:]
+    USER_AI_HISTORY[uid] = history[-8:]
 
     await wait_msg.delete()
     await message.answer(reply)
@@ -589,7 +660,7 @@ async def process_ai_text(message: types.Message, state: FSMContext):
 
     history.append({"role": "user", "text": user_text})
     history.append({"role": "model", "text": reply})
-    USER_AI_HISTORY[uid] = history[-12:]
+    USER_AI_HISTORY[uid] = history[-8:]
 
     await wait_msg.delete()
     await message.answer(reply)
@@ -898,13 +969,20 @@ async def process_distance(message: types.Message, state: FSMContext):
         await message.answer(t["limit_reached"], parse_mode="Markdown")
         return
 
-    lines = [l.strip() for l in message.text.strip().splitlines() if l.strip()]
-    if len(lines) < 2:
-        await message.answer("❌ 2 ta nuqta koordinatasini 2 qatorda yuboring.")
-        return
+    txt = message.text.strip()
+    lines = [l.strip() for l in txt.splitlines() if l.strip()]
     try:
-        lat1, lon1 = gu.parse_dms_or_dd(lines[0])
-        lat2, lon2 = gu.parse_dms_or_dd(lines[1])
+        if len(lines) >= 2:
+            lat1, lon1 = gu.parse_dms_or_dd(lines[0])
+            lat2, lon2 = gu.parse_dms_or_dd(lines[1])
+        else:
+            nums = [float(x) for x in re.findall(r"-?\d+\.\d+", txt)]
+            if len(nums) >= 4:
+                lat1, lon1, lat2, lon2 = nums[0], nums[1], nums[2], nums[3]
+            else:
+                await message.answer("❌ 2 ta nuqta koordinatasini 2 qatorda yoki 4 ta son ko'rinishida yuboring.")
+                return
+
         res = gu.calc_distance_azimuth(lat1, lon1, lat2, lon2)
         await message.answer(
             f"📏 **MASOFA VA AZIMUT**\n"
