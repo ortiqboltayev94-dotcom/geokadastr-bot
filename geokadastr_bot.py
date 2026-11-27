@@ -36,6 +36,8 @@ dp = Dispatcher(storage=MemoryStorage())
 
 PENDING_PAYMENTS = {}
 USER_LAST_COORDS = {}
+USER_PDF_FILES = {}
+USER_AI_HISTORY = {}
 
 
 class GeoStates(StatesGroup):
@@ -50,6 +52,7 @@ class GeoStates(StatesGroup):
     waiting_geotag_loc = State()
     waiting_geotag_photo = State()
     waiting_ai = State()
+    waiting_pdf_merge = State()
 
 
 TEXTS = {
@@ -58,11 +61,12 @@ TEXTS = {
             "🌍 **GeoKadastr Pro (@kadastr_geo_bot)** tizimiga xush kelibsiz!\n\n"
             "Barcha kadastr, geodeziya va sun'iy intellekt vositalari bir joyda:\n"
             "• 🛰 Lokatsiya tahlili + Yer toifasi + Qizil chiziq tekshiruvi\n"
-            "• 🤖 AI Kadastr Ekspert (Qonunchilik va hujjat/rasm tahlili)\n"
+            "• 🤖 AI Kadastr Ekspert (Suhbat xotirasi + hujjat/rasm tahlili)\n"
             "• 🏢 Kadastr raqami bo'yicha qidiruv\n"
             "• 📡 GNSS/RTK (.csv/.txt/.dat) ➔ AutoCAD DXF\n"
             "• ✂️ Uchastkani teng bo'laklarga bo'lish\n"
-            "• 📸 GeoTag GPS foto shtamp\n\n"
+            "• 📸 GeoTag GPS foto shtamp\n"
+            "• 📑 PDF birlashtirish & varaq o'chirish\n\n"
             "👇 Kerakli bo'limni tanlang yoki to'g'ridan-to'g'ri **Lokatsiya** yuboring:"
         ),
         "btn_loc": "📍 Lokatsiya (Tahlil + Qizil chiziq)",
@@ -76,6 +80,7 @@ TEXTS = {
         "btn_dist": "📏 Masofa va Azimut",
         "btn_buf": "⭕ Bufer zonasi",
         "btn_addr": "🔎 Manzil ➔ Koordinata",
+        "btn_pdf": "📑 PDF birlashtirish",
         "btn_vip": "💎 VIP / Profil",
         "btn_lang": "🌐 Til / Язык",
         "limit_reached": (
@@ -99,6 +104,7 @@ TEXTS = {
         "btn_dist": "📏 Расстояние и Азимут",
         "btn_buf": "⭕ Буферная зона",
         "btn_addr": "🔎 Адрес ➔ Координаты",
+        "btn_pdf": "📑 Объединить PDF",
         "btn_vip": "💎 VIP / Профиль",
         "btn_lang": "🌐 Til / Язык",
         "limit_reached": "⚠️ **Дневной бесплатный лимит (5/5) исчерпан!**\n\nАктивируйте **💎 VIP / Профиль**.",
@@ -124,7 +130,8 @@ def main_menu(lang: str = "uz") -> ReplyKeyboardMarkup:
             [KeyboardButton(text=t["btn_split"]), KeyboardButton(text=t["btn_rtk"])],
             [KeyboardButton(text=t["btn_geotag"]), KeyboardButton(text=t["btn_dist"])],
             [KeyboardButton(text=t["btn_buf"]), KeyboardButton(text=t["btn_addr"])],
-            [KeyboardButton(text=t["btn_vip"]), KeyboardButton(text=t["btn_lang"])],
+            [KeyboardButton(text=t["btn_pdf"]), KeyboardButton(text=t["btn_vip"])],
+            [KeyboardButton(text=t["btn_lang"])],
         ],
         resize_keyboard=True,
     )
@@ -234,7 +241,7 @@ async def show_vip(message: types.Message, state: FSMContext):
         f"📊 **Tarif:** {status}\n\n"
         f"💎 **VIP imkoniyatlari:**\n"
         f"• Kunlik 5 ta cheklov olib tashlanadi (Cheksiz)\n"
-        f"• AI Kadastr Ekspert, DXF, RTK, Uchastka bo'lish va GeoTag\n"
+        f"• AI Kadastr Ekspert, DXF, RTK, Uchastka bo'lish, GeoTag va PDF\n"
         f"• To'lovdan so'ng 5 soniyada avtomatik faollashadi!",
         reply_markup=kb,
         parse_mode="Markdown",
@@ -260,14 +267,24 @@ async def process_buy_vip(callback: types.CallbackQuery):
 async def ask_ai_mode(message: types.Message, state: FSMContext):
     await state.clear()
     await state.set_state(GeoStates.waiting_ai)
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="🧹 Suhbat tarixini tozalash", callback_data="clear_ai_history")]]
+    )
     await message.answer(
         "🤖 **AI Kadastr va Geodeziya Eksperti ishga tushdi!**\n\n"
-        "Istalgan savolingizni yozing yoki **kadastr hujjati / yer uchastkasi rasmini** yuboring:\n"
+        "Men suhbat davomida oldingi savollaringizni eslab qolaman. Istalgan savol yozing yoki **kadastr hujjati / yer uchastkasi rasmini** yuboring:\n"
+        "• *Assalomu alaykum!*\n"
         "• *Qishloq xo'jaligi yerini toifasini o'zgartirish tartibi qanday?*\n"
-        "• *O'RQ-937 bo'yicha o'zboshimchalik bilan qurilgan uyni rasmiylashtirish*\n"
-        "• *Kadastr pasporti rasmidan ma'lumotlarni o'qib berish*",
+        "• *O'RQ-937 bo'yicha o'zboshimchalik bilan qurilgan uyni rasmiylashtirish*",
+        reply_markup=kb,
         parse_mode="Markdown",
     )
+
+
+@dp.callback_query(F.data == "clear_ai_history")
+async def cb_clear_ai_history(callback: types.CallbackQuery):
+    USER_AI_HISTORY[callback.from_user.id] = []
+    await callback.answer("🧹 Suhbat tarixi tozalandi! Yangi mavzudan boshlashingiz mumkin.", show_alert=True)
 
 
 @dp.message(F.text.in_([TEXTS["uz"]["btn_cad"], TEXTS["ru"]["btn_cad"]]))
@@ -381,7 +398,153 @@ async def ask_address(message: types.Message, state: FSMContext):
     await message.answer("🔎 Qidirilayotgan joy nomini yozing (masalan: `Yakkabog' tumani`):", parse_mode="Markdown")
 
 
-# --- AI EKSPERT HANDLERLARI (RASM VA MATN) ---
+@dp.message(F.text.in_([TEXTS["uz"]["btn_pdf"], TEXTS["ru"]["btn_pdf"]]))
+async def ask_pdf_merge(message: types.Message, state: FSMContext):
+    await state.clear()
+    uid = message.from_user.id
+    for item in USER_PDF_FILES.get(uid, []):
+        try:
+            os.remove(item["path"])
+        except Exception:
+            pass
+    USER_PDF_FILES[uid] = []
+    await state.set_state(GeoStates.waiting_pdf_merge)
+    await message.answer(
+        "📑 **PDF fayllarni birlashtirish rejimi!**\n\n"
+        "1️⃣ Birlashtirmoqchi bo'lgan `.pdf` fayllaringizni **ketma-ket yuboring**.\n"
+        "2️⃣ Agar oxirgi yuborilgan PDF da **keraksiz varaqlar** bo'lsa, o'chirish uchun ularning raqamini yozing (masalan: `2` yoki `3, 5-6`).\n"
+        "3️⃣ Barchasi tayyor bo'lgach, **✅ Birlashtirish** tugmasini bosing:",
+        parse_mode="Markdown",
+    )
+
+
+# --- PDF BIRLASHTIRISH HANDLERLARI ---
+@dp.message(GeoStates.waiting_pdf_merge, F.document)
+async def process_pdf_merge_doc(message: types.Message, state: FSMContext):
+    uid = message.from_user.id
+    doc = message.document
+    if not doc.file_name.lower().endswith(".pdf"):
+        await message.answer("❌ Faqat `.pdf` formatidagi fayllarni yuboring!")
+        return
+
+    tmp_path = os.path.join(tempfile.gettempdir(), f"merge_{uid}_{int(time.time()*1000)}_{doc.file_name}")
+    file_obj = await bot.get_file(doc.file_id)
+    await bot.download_file(file_obj.file_path, tmp_path)
+
+    page_cnt = gu.get_pdf_page_count(tmp_path)
+    USER_PDF_FILES.setdefault(uid, []).append({
+        "path": tmp_path,
+        "name": doc.file_name,
+        "total": page_cnt,
+        "skip_pages": set()
+    })
+    cnt = len(USER_PDF_FILES[uid])
+
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=f"✅ Birlashtirish ({cnt} ta PDF)", callback_data="do_merge_pdf")],
+            [InlineKeyboardButton(text="🗑 Bekor qilish", callback_data="cancel_merge_pdf")],
+        ]
+    )
+    await message.answer(
+        f"📥 **{cnt}-fayl qabul qilindi:** `{doc.file_name}` (**{page_cnt}** bet)\n\n"
+        f"✂️ *Keraksiz sahifalarni o'chirish uchun raqamini yozing (masalan: `2` yoki `2, 4-5`), "
+        f"yoki keyingi PDF faylni yuboring:*",
+        reply_markup=kb,
+        parse_mode="Markdown",
+    )
+
+
+@dp.message(GeoStates.waiting_pdf_merge, F.text)
+async def process_pdf_skip_pages(message: types.Message, state: FSMContext):
+    uid = message.from_user.id
+    items = USER_PDF_FILES.get(uid, [])
+    if not items:
+        await message.answer("📥 Avval kamida bitta `.pdf` fayl yuboring.")
+        return
+
+    last_item = items[-1]
+    skip_set = gu.parse_page_numbers(message.text, last_item["total"])
+    if not skip_set:
+        await message.answer(
+            f"❌ Noto'g'ri sahifa raqami! Ushbu faylda **1** dan **{last_item['total']}** gacha sahifa bor.\n"
+            f"Misol: `2` yoki `1, 4-5`",
+            parse_mode="Markdown",
+        )
+        return
+
+    last_item["skip_pages"] = skip_set
+    removed_human = ", ".join(str(p + 1) for p in sorted(skip_set))
+    remained = last_item["total"] - len(skip_set)
+
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=f"✅ Birlashtirish ({len(items)} ta PDF)", callback_data="do_merge_pdf")],
+            [InlineKeyboardButton(text="🗑 Bekor qilish", callback_data="cancel_merge_pdf")],
+        ]
+    )
+    await message.answer(
+        f"✂️ `{last_item['name']}` faylidan **{removed_human}**-sahifa(lar) o'chirildi (qoldi: **{remained}** bet).\n\n"
+        f"Yana PDF yuboring yoki **✅ Birlashtirish** tugmasini bosing:",
+        reply_markup=kb,
+        parse_mode="Markdown",
+    )
+
+
+@dp.callback_query(F.data == "do_merge_pdf")
+async def cb_do_merge_pdf(callback: types.CallbackQuery, state: FSMContext):
+    uid = callback.from_user.id
+    t, _ = t_user(uid)
+    if not check_access(uid):
+        await callback.message.answer(t["limit_reached"], parse_mode="Markdown")
+        return
+
+    items = USER_PDF_FILES.get(uid, [])
+    if len(items) < 1:
+        await callback.answer("⚠️ Avval PDF fayl yuboring!", show_alert=True)
+        return
+
+    await callback.message.edit_text("⏳ PDF fayllar qayta ishlanmoqda...")
+    out_pdf = os.path.join(tempfile.gettempdir(), f"birlashtirilgan_{uid}_{int(time.time())}.pdf")
+    try:
+        loop = asyncio.get_running_loop()
+        total_pages = await loop.run_in_executor(None, gu.merge_pdf_files, items, out_pdf)
+        await callback.message.answer_document(
+            FSInputFile(out_pdf),
+            caption=f"✅ **Tayyor!** ({len(items)} ta fayldan jami **{total_pages}** bet yig'ildi)",
+            parse_mode="Markdown",
+        )
+        db.increment_usage(uid)
+    except Exception as e:
+        await callback.message.answer(f"❌ PDF birlashtirishda xatolik: {e}")
+    finally:
+        for item in items:
+            try:
+                os.remove(item["path"])
+            except Exception:
+                pass
+        try:
+            os.remove(out_pdf)
+        except Exception:
+            pass
+        USER_PDF_FILES[uid] = []
+        await state.clear()
+
+
+@dp.callback_query(F.data == "cancel_merge_pdf")
+async def cb_cancel_merge_pdf(callback: types.CallbackQuery, state: FSMContext):
+    uid = callback.from_user.id
+    for item in USER_PDF_FILES.get(uid, []):
+        try:
+            os.remove(item["path"])
+        except Exception:
+            pass
+    USER_PDF_FILES[uid] = []
+    await state.clear()
+    await callback.message.edit_text("🗑 PDF birlashtirish bekor qilindi.")
+
+
+# --- AI EKSPERT HANDLERLARI (SUHBAT XOTIRASI BILAN RASM VA MATN) ---
 @dp.message(GeoStates.waiting_ai, F.photo)
 async def process_ai_photo(message: types.Message, state: FSMContext):
     uid = message.from_user.id
@@ -395,9 +558,15 @@ async def process_ai_photo(message: types.Message, state: FSMContext):
     file_obj = await bot.get_file(photo.file_id)
     bio = await bot.download_file(file_obj.file_path)
     user_prompt = message.caption or "Ushbu rasmni kadastr va geodeziya nuqtai nazaridan batafsil tahlil qilib ber."
+    history = USER_AI_HISTORY.setdefault(uid, [])
 
     loop = asyncio.get_running_loop()
-    reply = await loop.run_in_executor(None, gu.ask_gemini_kadastr, user_prompt, bio.read())
+    reply = await loop.run_in_executor(None, gu.ask_gemini_kadastr, user_prompt, bio.read(), history)
+
+    history.append({"role": "user", "text": f"[Rasm yuborildi] {user_prompt}"})
+    history.append({"role": "model", "text": reply})
+    USER_AI_HISTORY[uid] = history[-12:]
+
     await wait_msg.delete()
     await message.answer(reply)
     db.increment_usage(uid)
@@ -411,9 +580,17 @@ async def process_ai_text(message: types.Message, state: FSMContext):
         await message.answer(t["limit_reached"], parse_mode="Markdown")
         return
 
+    user_text = message.text.strip()
+    history = USER_AI_HISTORY.setdefault(uid, [])
     wait_msg = await message.answer("🧠 AI javob tayyorlamoqda...")
+
     loop = asyncio.get_running_loop()
-    reply = await loop.run_in_executor(None, gu.ask_gemini_kadastr, message.text.strip(), None)
+    reply = await loop.run_in_executor(None, gu.ask_gemini_kadastr, user_text, None, history)
+
+    history.append({"role": "user", "text": user_text})
+    history.append({"role": "model", "text": reply})
+    USER_AI_HISTORY[uid] = history[-12:]
+
     await wait_msg.delete()
     await message.answer(reply)
     db.increment_usage(uid)
@@ -868,7 +1045,7 @@ async def handle_document(message: types.Message, state: FSMContext):
             await state.clear()
             return
 
-        await message.answer("❌ Qo'llab-quvvatlanadigan formatlar: `.csv`, `.txt`, `.dat`, `.xlsx`, `.zip` (SHP), `.geojson`, `.kml`, `.gpx`")
+        await message.answer("❌ Qo'llab-quvvatlanadigan formatlar: `.csv`, `.txt`, `.dat`, `.xlsx`, `.zip` (SHP), `.geojson`, `.kml`, `.gpx`, `.pdf` (PDF birlashtirish bo'limida)")
     except Exception as e:
         await message.answer(f"❌ Faylni o'qishda xatolik: {e}")
     finally:
