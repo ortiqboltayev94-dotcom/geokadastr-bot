@@ -7,10 +7,11 @@ import ezdxf
 import pandas as pd
 import geopandas as gpd
 from io import BytesIO
-from PIL import Image, ImageDraw
+from datetime import datetime
+from PIL import Image, ImageDraw, ImageFont
 from pyproj import Transformer
 from geographiclib.geodesic import Geodesic
-from shapely.geometry import Polygon, Point
+from shapely.geometry import Polygon, Point, box
 from geopy.geocoders import Nominatim
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -221,7 +222,7 @@ def generate_word_vedomost(gdf: gpd.GeoDataFrame, docx_path: str):
         row_cells[5].text = f"{skx:.2f}"
         row_cells[6].text = f"{dist:.2f}"
 
-    doc.add_paragraph("\nHujjat GeoKadastr Pro (@kadastrgeobot) tizimida avtomatik shakllantirildi.")
+    doc.add_paragraph("\nHujjat GeoKadastr Pro (@kadastr_geo_bot) tizimida avtomatik shakllantirildi.")
     doc.save(docx_path)
 
 
@@ -485,3 +486,280 @@ def detect_land_category(lat: float, lon: float) -> dict:
         "sub_type": sub_type or "Aniqlanmadi (yangi o'zlashtirilgan yoki kadastrsiz hudud)",
         "details": "\n".join(details)
     }
+
+
+# --- YANGI QO'SHILGAN 5 TA KADASTR VA GEODEZIYA FUNKSIYALARI ---
+
+def lookup_cadastre_number(cad_num: str) -> dict:
+    """O'zbekiston kadastr raqamini tahlil qiladi va ochiq geoportallardan uchastka chegarasini qidiradi."""
+    clean = re.sub(r"[^0-9:]", "", cad_num.strip())
+    parts = clean.split(":")
+    if len(parts) < 2:
+        raise ValueError("Kadastr raqami formati noto'g'ri! Misol: 18:14:00:01:02:0123")
+
+    regions = {
+        "01": "Toshkent shahri", "02": "Andijon viloyati", "03": "Buxoro viloyati",
+        "04": "Jizzax viloyati", "05": "Qashqadaryo viloyati", "06": "Navoiy viloyati",
+        "07": "Namangan viloyati", "08": "Samarqand viloyati", "09": "Surxondaryo viloyati",
+        "10": "Sirdaryo viloyati", "11": "Toshkent viloyati", "12": "Farg'ona viloyati",
+        "13": "Xorazm viloyati", "14": "Qoraqalpog'iston Respublikasi",
+        "18": "Qashqadaryo viloyati", "26": "Toshkent shahri"
+    }
+    reg_name = regions.get(parts[0], f"Hudud kodi ({parts[0]})")
+
+    try:
+        url = "https://geoportal.kadastr.uz/arcgis/rest/services/kadastr/MapServer/0/query"
+        params = {
+            "where": f"CAD_NUM='{clean}' OR KADASTR_RAQAMI='{clean}'",
+            "outFields": "*",
+            "outSR": "4326",
+            "f": "json"
+        }
+        r = requests.get(url, params=params, timeout=6)
+        if r.status_code == 200:
+            feats = r.json().get("features", [])
+            if feats and "geometry" in feats[0]:
+                rings = feats[0]["geometry"].get("rings", [[]])[0]
+                pts = [(lat, lon) for lon, lat in rings[:-1]]
+                return {
+                    "found_polygon": True,
+                    "cad_num": clean,
+                    "region": reg_name,
+                    "pts": pts,
+                    "attributes": feats[0].get("attributes", {})
+                }
+    except Exception:
+        pass
+
+    return {
+        "found_polygon": False,
+        "cad_num": clean,
+        "region": reg_name,
+        "zone": parts[1] if len(parts) > 1 else "-",
+        "massiv": parts[2] if len(parts) > 2 else "-",
+        "kvartal": parts[3] if len(parts) > 3 else "-",
+        "uchastka": parts[-1]
+    }
+
+
+def process_rtk_survey_file(in_path: str, out_dxf: str, out_xlsx: str) -> dict:
+    """GNSS/RTK (LandStar, Trimble, Leica CSV/TXT/DAT) faylini qatlamli AutoCAD DXF va Excelga o'giradi."""
+    rows = []
+    with open(in_path, "r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = [p.strip() for p in re.split(r"[,;\t]+", line) if p.strip()]
+            if len(parts) < 3:
+                continue
+            try:
+                name = parts[0]
+                v1 = float(parts[1])
+                v2 = float(parts[2])
+                z_val = float(parts[3]) if len(parts) > 3 and re.match(r"^-?\d+(\.\d+)?$", parts[3]) else 0.0
+                code = parts[4] if len(parts) > 4 else (parts[3] if len(parts) > 3 and z_val == 0.0 else "NUQTA")
+            except ValueError:
+                try:
+                    v1 = float(parts[0])
+                    v2 = float(parts[1])
+                    name = f"P{len(rows)+1}"
+                    z_val = float(parts[2]) if len(parts) > 2 else 0.0
+                    code = parts[3] if len(parts) > 3 else "NUQTA"
+                except ValueError:
+                    continue
+
+            if -90 <= v1 <= 90 and -180 <= v2 <= 180:
+                conv = convert_wgs_to_all(v1, v2)
+                lat, lon = v1, v2
+                utm_x, utm_y = conv["utm_x"], conv["utm_y"]
+            else:
+                if v1 > 1000000:
+                    utm_x, utm_y = v1, v2
+                else:
+                    utm_x, utm_y = v2, v1
+                lat, lon = convert_metric_to_wgs(utm_x, utm_y, "utm", 42)
+
+            rows.append({
+                "Nuqta": name, "Lat": round(lat, 7), "Lon": round(lon, 7),
+                "UTM_X_North": round(utm_x, 3), "UTM_Y_East": round(utm_y, 3),
+                "Balandlik_Z": round(z_val, 3), "Kod": code.upper()
+            })
+
+    if not rows:
+        raise ValueError("Fayldan koordinatalar topilmadi! Format: Nuqta, Lat/X, Lon/Y, Z, Kod")
+
+    doc = ezdxf.new("R2010")
+    msp = doc.modelspace()
+    codes = set(r["Kod"] for r in rows)
+    for idx, c in enumerate(codes):
+        if c not in doc.layers:
+            doc.layers.add(c, color=(idx % 7) + 1)
+
+    for r in rows:
+        x_cad, y_cad, z_cad = r["UTM_Y_East"], r["UTM_X_North"], r["Balandlik_Z"]
+        msp.add_point((x_cad, y_cad, z_cad), dxfattribs={"layer": r["Kod"]})
+        msp.add_text(
+            f"{r['Nuqta']} ({r['Kod']})",
+            dxfattribs={"layer": r["Kod"], "height": 0.8}
+        ).set_placement((x_cad + 0.4, y_cad + 0.4))
+
+    doc.saveas(out_dxf)
+    pd.DataFrame(rows).to_excel(out_xlsx, index=False)
+    return {"count": len(rows), "layers": list(codes)}
+
+
+def split_polygon_equal_parts(pts: list[tuple[float, float]], num_parts: int, out_dxf: str) -> dict:
+    """Poligonni teng maydonli N ta qismga ajratadi va AutoCAD DXF fayl yaratadi."""
+    if num_parts < 2 or num_parts > 20:
+        raise ValueError("Bo'laklar soni 2 dan 20 gacha bo'lishi kerak.")
+
+    poly_wgs = Polygon([(lon, lat) for lat, lon in pts])
+    if not poly_wgs.is_valid:
+        poly_wgs = poly_wgs.buffer(0)
+
+    zones = get_zones_by_lon(poly_wgs.centroid.x)
+    gdf_wgs = gpd.GeoDataFrame(geometry=[poly_wgs], crs="EPSG:4326")
+    gdf_utm = gdf_wgs.to_crs(zones["utm_epsg"])
+    poly_utm = gdf_utm.geometry.iloc[0]
+
+    total_area = poly_utm.area
+    target_area = total_area / num_parts
+    minx, miny, maxx, maxy = poly_utm.bounds
+
+    parts_utm = []
+    remaining = poly_utm
+
+    for _ in range(num_parts - 1):
+        low, high = minx, maxx
+        best_cut = minx
+        for _ in range(45):
+            mid = (low + high) / 2.0
+            blade = box(minx - 10, miny - 10, mid, maxy + 10)
+            if remaining.intersection(blade).area < target_area:
+                low = mid
+            else:
+                high = mid
+            best_cut = mid
+
+        blade = box(minx - 10, miny - 10, best_cut, maxy + 10)
+        parts_utm.append(remaining.intersection(blade))
+        remaining = remaining.difference(blade)
+        minx = best_cut
+
+    parts_utm.append(remaining)
+
+    doc = ezdxf.new("R2010")
+    msp = doc.modelspace()
+    part_summaries = []
+
+    for idx, geom_utm in enumerate(parts_utm, start=1):
+        layer_name = f"QISM_{idx}"
+        doc.layers.add(layer_name, color=idx)
+        if geom_utm.geom_type == "MultiPolygon":
+            geom_utm = max(geom_utm.geoms, key=lambda g: g.area)
+        coords = list(geom_utm.exterior.coords)
+        msp.add_lwpolyline(coords, close=True, dxfattribs={"layer": layer_name})
+        c_pt = geom_utm.centroid
+        msp.add_text(
+            f"#{idx}: {geom_utm.area:.1f} m2",
+            dxfattribs={"layer": layer_name, "height": 1.2}
+        ).set_placement((c_pt.x, c_pt.y))
+
+        part_summaries.append({
+            "part": idx,
+            "area_sqm": geom_utm.area,
+            "area_sotix": geom_utm.area / 100.0
+        })
+
+    doc.saveas(out_dxf)
+    return {
+        "total_sqm": total_area,
+        "parts": part_summaries,
+        "utm_name": zones["utm_name"]
+    }
+
+
+def stamp_geotag_photo(photo_bytes: bytes, lat: float, lon: float) -> BytesIO:
+    """Rasm burchagiga rasmiy kadastr GPS shtampi (koordinata, yer toifasi, manzil, vaqt) tushiradi."""
+    img = Image.open(BytesIO(photo_bytes)).convert("RGBA")
+    w, h = img.size
+
+    conv = convert_wgs_to_all(lat, lon)
+    addr_elev = get_address_and_elevation(lat, lon)
+    land_info = detect_land_category(lat, lon)
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    box_h = max(170, int(h * 0.22))
+    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    draw.rectangle([(0, h - box_h), (w, h)], fill=(15, 23, 42, 210))
+    draw.rectangle([(0, h - box_h), (w, h - box_h + 5)], fill=(16, 185, 129, 255))
+
+    font_size = max(16, int(box_h * 0.13))
+    try:
+        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", font_size)
+    except Exception:
+        font = ImageFont.load_default()
+
+    lines = [
+        f"GEOKADASTR PRO (@kadastr_geo_bot) | {now_str}",
+        f"WGS84: {lat:.6f}, {lon:.6f}  |  {conv['utm_name']}: X={conv['utm_x']:.1f}, Y={conv['utm_y']:.1f}",
+        f"Yer toifasi: {land_info['category']} ({land_info['sub_type']})",
+        f"Manzil: {addr_elev['address'][:75]}"
+    ]
+
+    y_cursor = h - box_h + int(box_h * 0.10)
+    for line in lines:
+        draw.text((24, y_cursor), line, fill=(255, 255, 255, 255), font=font)
+        y_cursor += int(font_size * 1.45)
+
+    out_img = Image.alpha_composite(img, overlay).convert("RGB")
+    out_bio = BytesIO()
+    out_img.save(out_bio, format="JPEG", quality=92)
+    out_bio.seek(0)
+    return out_bio
+
+
+def check_protection_zones(lat: float, lon: float) -> dict:
+    """Nuqta atrofida (100m radiusda) elektr liniyasi, daryo/kanal, magistral yo'l yoki gaz quvurini tekshiradi."""
+    query = f"""
+    [out:json][timeout:10];
+    (
+      way(around:100,{lat},{lon})["power"~"line|minor_line"];
+      way(around:80,{lat},{lon})["waterway"~"river|canal|stream"];
+      way(around:60,{lat},{lon})["highway"~"trunk|primary|secondary"];
+      way(around:80,{lat},{lon})["man_made"="pipeline"];
+      way(around:100,{lat},{lon})["railway"];
+    );
+    out tags;
+    """
+    warnings = []
+    try:
+        resp = requests.post("https://overpass-api.de/api/interpreter", data={"data": query}, timeout=12)
+        if resp.status_code == 200:
+            seen = set()
+            for el in resp.json().get("elements", []):
+                tags = el.get("tags", {})
+                if "power" in tags and "power" not in seen:
+                    volt = tags.get("voltage", "yuqori kuchlanishli")
+                    warnings.append(f"⚡ **Elektr tarmog'i (LEP):** {volt} V liniya (100 m radiusda) — muhofaza zonasi talab etiladi!")
+                    seen.add("power")
+                elif "waterway" in tags and "waterway" not in seen:
+                    wname = tags.get("name", tags["waterway"])
+                    warnings.append(f"🌊 **Suv obyekti muhofaza zonasi:** {wname} (80 m radiusda) — sohil bo'yi mintaqasi!")
+                    seen.add("waterway")
+                elif "highway" in tags and "highway" not in seen:
+                    hname = tags.get("ref") or tags.get("name") or "Magistral avtomobil yo'li"
+                    warnings.append(f"🛣 **Yo'l qizil chizig'i:** {hname} (60 m radiusda) — yo'l bo'yi muhofaza zonasi!")
+                    seen.add("highway")
+                elif "man_made" in tags and "pipeline" not in seen:
+                    warnings.append("🔥 **Quvur tarmog'i (Gaz/Suv):** 80 m radiusda magistral quvur aniqlandi!")
+                    seen.add("pipeline")
+                elif "railway" in tags and "railway" not in seen:
+                    warnings.append("🚆 **Temir yo'l muhofaza zonasi:** 100 m radiusda temir yo'l izi mavjud!")
+                    seen.add("railway")
+    except Exception:
+        pass
+
+    return {"has_warnings": len(warnings) > 0, "warnings": warnings}
