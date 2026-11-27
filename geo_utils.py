@@ -766,12 +766,19 @@ def check_protection_zones(lat: float, lon: float) -> dict:
 
 
 def ask_gemini_kadastr(prompt: str, image_bytes: bytes = None, chat_history: list = None, extra_context: str = None) -> str:
-    """Tezkor Gemini API: 2-4 soniyada qisqa, aniq va suhbat tarixi / RAG kontekst bilan javob beradi."""
+    """Tezkor va barqaror Gemini API: yangi va stabil modellar zanjiri bilan 503 xatosini chetlab o'tadi."""
+    import time
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         return "⚠️ Serverda `GEMINI_API_KEY` sozlanmagan. Admin bilan bog'laning."
 
-    models = ["gemini-3.8-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen"]
+    # Yangi modellar 503 bersa, darhol stabil va tezkor 2.5-flash / 2.0-flash modellariga o'tadi
+    models = [
+        "gemini-3.8-flash-lite",
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "gemini-3.8-flash"
+    ]
     system_instruction = (
         "Sen O'zbekiston kadastr va geodeziya bo'yicha tezkor AI ekspertsan (@kadastr_geo_bot). "
         "Salomga samimiy alik ol. Javoblarni o'zbek tilida, lo'nda, aniq fakt va qonun moddalari "
@@ -811,21 +818,19 @@ def ask_gemini_kadastr(prompt: str, image_bytes: bytes = None, chat_history: lis
     for model_name in models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
         try:
-            resp = requests.post(url, json=payload, timeout=10)
+            resp = requests.post(url, json=payload, timeout=12)
             if resp.status_code == 200:
                 data = resp.json()
                 return data["candidates"][0]["content"]["parts"][0]["text"]
             last_error = f"({resp.status_code})"
-            if resp.status_code in (404, 429, 500, 503):
+            if resp.status_code in (400, 404, 429, 500, 503):
+                time.sleep(0.5)
                 continue
         except Exception:
             last_error = "(timeout)"
             continue
 
     return f"⏳ AI serverlari vaqtincha band {last_error}. 10 soniyadan keyin qayta yozing."
-
-
-# --- JONLI LEX.UZ QIDIRUV + AI RAG TAHLIL ---
 
 CORE_LEX_DOCS = [
     {
