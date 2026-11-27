@@ -23,7 +23,7 @@ from aiogram.types import (
 import database as db
 import geo_utils as gu
 
-# --- ASOSIY SOZLAMALAR (Render Environment Variables orqali) ---
+# --- ASOSIY SOZLAMALAR ---
 BOT_TOKEN = os.getenv("BOT_TOKEN") or os.getenv("9290322468:AAErFsd1UmnkBxBCYLQgYfZfBIzQ2Q47CFI")
 ADMIN_ID = int(os.getenv("ADMIN", "727858064"))
 CARD_NUMBER = os.getenv("CARD_NUMBER", "9860 3501 4615 8315")
@@ -34,8 +34,8 @@ WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "geo_kadastr_2026")
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher(storage=MemoryStorage())
 
-# Vaqtinchalik kutilayotgan to'lovlar: {unikal_summa: {"uid": user_id, "expires": timestamp}}
 PENDING_PAYMENTS = {}
+USER_LAST_COORDS = {}
 
 
 class GeoStates(StatesGroup):
@@ -44,26 +44,35 @@ class GeoStates(StatesGroup):
     waiting_distance = State()
     waiting_buffer = State()
     waiting_address = State()
-    waiting_excel = State()
     waiting_spatial_file = State()
+    waiting_cad_num = State()
+    waiting_split = State()
+    waiting_geotag_loc = State()
+    waiting_geotag_photo = State()
 
 
 TEXTS = {
     "uz": {
         "welcome": (
             "🌍 **GeoKadastr Pro (@kadastr_geo_bot)** tizimiga xush kelibsiz!\n\n"
-            "Men orqali yer uchastkalarining kadastr tahlili, yer fondi toifasi, "
-            "koordinatalar (WGS84 / UTM / SK-42), AutoCAD (.dxf) va Word Vedomost hujjatlarini "
-            "bir necha soniyada tayyorlashingiz mumkin.\n\n"
+            "Barcha kadastr va dala geodeziya vositalari bir joyda:\n"
+            "• 🛰 Lokatsiya tahlili + Yer toifasi + Qizil chiziq tekshiruvi\n"
+            "• 🏢 Kadastr raqami bo'yicha qidiruv\n"
+            "• 📡 GNSS/RTK (.csv/.txt/.dat) ➔ AutoCAD DXF\n"
+            "• ✂️ Uchastkani teng bo'laklarga bo'lish\n"
+            "• 📸 GeoTag GPS foto shtamp\n\n"
             "👇 Kerakli bo'limni tanlang yoki to'g'ridan-to'g'ri **Lokatsiya** yuboring:"
         ),
-        "btn_loc": "📍 Lokatsiya (Gibrid + Relyef)",
+        "btn_loc": "📍 Lokatsiya (Tahlil + Qizil chiziq)",
+        "btn_cad": "🏢 Kadastr raqami",
         "btn_coord": "🔄 Koordinata konvertor",
         "btn_poly": "📐 Poligon & DXF / Vedomost",
+        "btn_split": "✂️ Uchastkani bo'lish",
+        "btn_rtk": "📡 GNSS/RTK & GIS fayllar",
+        "btn_geotag": "📸 GeoTag Foto shtamp",
         "btn_dist": "📏 Masofa va Azimut",
-        "btn_buf": "⭕ Bufer (Muhofaza) zonasi",
+        "btn_buf": "⭕ Bufer zonasi",
         "btn_addr": "🔎 Manzil ➔ Koordinata",
-        "btn_file": "📂 SHP / KML / GeoJSON / Excel",
         "btn_vip": "💎 VIP / Profil",
         "btn_lang": "🌐 Til / Язык",
         "limit_reached": (
@@ -74,17 +83,18 @@ TEXTS = {
     "ru": {
         "welcome": (
             "🌍 Добро пожаловать в **GeoKadastr Pro (@kadastr_geo_bot)**!\n\n"
-            "Анализ земельных категорий, перевод координат (WGS84 / UTM / SK-42), "
-            "генерация AutoCAD (.dxf) и ведомостей.\n\n"
             "👇 Выберите раздел или отправьте **Геолокацию**:"
         ),
-        "btn_loc": "📍 Локация (Гибрид + Рельеф)",
+        "btn_loc": "📍 Локация (Анализ + Красная линия)",
+        "btn_cad": "🏢 Кадастровый номер",
         "btn_coord": "🔄 Конвертер координат",
         "btn_poly": "📐 Полигон & DXF / Ведомость",
+        "btn_split": "✂️ Раздел участка",
+        "btn_rtk": "📡 GNSS/RTK & GIS файлы",
+        "btn_geotag": "📸 GeoTag Фото штамп",
         "btn_dist": "📏 Расстояние и Азимут",
         "btn_buf": "⭕ Буферная зона",
         "btn_addr": "🔎 Адрес ➔ Координаты",
-        "btn_file": "📂 SHP / KML / GeoJSON / Excel",
         "btn_vip": "💎 VIP / Профиль",
         "btn_lang": "🌐 Til / Язык",
         "limit_reached": "⚠️ **Дневной бесплатный лимит (5/5) исчерпан!**\n\nАктивируйте **💎 VIP / Профиль**.",
@@ -105,10 +115,12 @@ def main_menu(lang: str = "uz") -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text=t["btn_loc"], request_location=True)],
-            [KeyboardButton(text=t["btn_coord"]), KeyboardButton(text=t["btn_poly"])],
+            [KeyboardButton(text=t["btn_cad"]), KeyboardButton(text=t["btn_coord"])],
+            [KeyboardButton(text=t["btn_poly"]), KeyboardButton(text=t["btn_split"])],
+            [KeyboardButton(text=t["btn_rtk"]), KeyboardButton(text=t["btn_geotag"])],
             [KeyboardButton(text=t["btn_dist"]), KeyboardButton(text=t["btn_buf"])],
-            [KeyboardButton(text=t["btn_addr"]), KeyboardButton(text=t["btn_file"])],
-            [KeyboardButton(text=t["btn_vip"]), KeyboardButton(text=t["btn_lang"])],
+            [KeyboardButton(text=t["btn_addr"]), KeyboardButton(text=t["btn_vip"])],
+            [KeyboardButton(text=t["btn_lang"])],
         ],
         resize_keyboard=True,
     )
@@ -141,7 +153,7 @@ def generate_unique_amount(uid: int) -> int:
     return BASE_VIP_PRICE + (uid % 900) + 1
 
 
-# --- START & TIL ---
+# --- START, TIL VA ADMIN ---
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message, state: FSMContext):
     await state.clear()
@@ -152,7 +164,8 @@ async def cmd_start(message: types.Message, state: FSMContext):
 
 
 @dp.message(F.text.in_([TEXTS["uz"]["btn_lang"], TEXTS["ru"]["btn_lang"]]))
-async def cmd_lang(message: types.Message):
+async def cmd_lang(message: types.Message, state: FSMContext):
+    await state.clear()
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -173,7 +186,6 @@ async def cb_lang(callback: types.CallbackQuery):
     await callback.message.answer(t["welcome"], reply_markup=main_menu(lang), parse_mode="Markdown")
 
 
-# --- ADMIN BUYRUQLARI ---
 @dp.message(Command("vip"))
 async def cmd_admin_vip(message: types.Message):
     if message.from_user.id != ADMIN_ID:
@@ -197,43 +209,204 @@ async def cmd_admin_stats(message: types.Message):
         return
     s = db.get_stats()
     await message.answer(
-        f"📊 **Bot statistikasi:**\n"
-        f"• Jami foydalanuvchilar: **{s['total_users']}**\n"
-        f"• VIP obunachilar: **{s['vip_users']}**\n"
-        f"• Jami so'rovlar: **{s['total_requests']}**",
+        f"📊 **Bot statistikasi:**\n• Jami: **{s['total_users']}**\n• VIP: **{s['vip_users']}**\n• So'rovlar: **{s['total_requests']}**",
         parse_mode="Markdown",
     )
 
 
-# --- 1. LOKATSIYA TAHLILI (GIBRID XARITA + RELYEF + YER TOIFASI) ---
-@dp.message(F.location)
-async def handle_location(message: types.Message, state: FSMContext):
+# --- BARCHA MENYU TUGMALARI (FSM HOLATLARIDAN OLDIN TURISHI SHART) ---
+@dp.message(F.text.in_([TEXTS["uz"]["btn_vip"], TEXTS["ru"]["btn_vip"], "💎 VIP Obuna / Profil"]))
+async def show_vip(message: types.Message, state: FSMContext):
     await state.clear()
     uid = message.from_user.id
     db.register_user(uid, message.from_user.full_name, message.from_user.username)
-    t, u = t_user(uid)
+    u = db.get_user(uid)
+    status = "💎 VIP (Cheksiz)" if (u["is_vip"] == 1 or uid == ADMIN_ID) else f"🆓 Bepul ({u['daily_count']}/5)"
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="💳 VIP sotib olish (Avtomatik)", callback_data="buy_vip_auto")]]
+    )
+    await message.answer(
+        f"👤 **Profil ID:** `{uid}`\n"
+        f"📊 **Tarif:** {status}\n\n"
+        f"💎 **VIP imkoniyatlari:**\n"
+        f"• Kunlik 5 ta cheklov olib tashlanadi (Cheksiz)\n"
+        f"• Barcha DXF, RTK, Uchastka bo'lish va GeoTag funksiyalar\n"
+        f"• To'lovdan so'ng 5 soniyada avtomatik faollashadi!",
+        reply_markup=kb,
+        parse_mode="Markdown",
+    )
 
+
+@dp.callback_query(F.data == "buy_vip_auto")
+async def process_buy_vip(callback: types.CallbackQuery):
+    uid = callback.from_user.id
+    unique_sum = generate_unique_amount(uid)
+    formatted_sum = f"{unique_sum:,}".replace(",", " ")
+    await callback.message.edit_text(
+        f"💳 **VIP obuna uchun avtomatik to'lov**\n\n"
+        f"💰 Summa: `{formatted_sum}` so'm\n"
+        f"💳 Karta: `{CARD_NUMBER}`\n"
+        f"👤 Egasi: **{CARD_HOLDER}**\n\n"
+        f"⚠️ **Muhim:** Summani aniq (`{unique_sum}`) kiriting! To'lov o'tishi bilan **5 soniyada VIP avtomatik yoqiladi** (15 daqiqa amal qiladi).",
+        parse_mode="Markdown",
+    )
+
+
+@dp.message(F.text.in_([TEXTS["uz"]["btn_cad"], TEXTS["ru"]["btn_cad"]]))
+async def ask_cad(message: types.Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(GeoStates.waiting_cad_num)
+    await message.answer(
+        "🏢 **O'zbekiston kadastr raqamini kiriting:**\n\n"
+        "Misol: `18:14:00:01:02:0123` yoki `01:04:02:03:01:0045`",
+        parse_mode="Markdown",
+    )
+
+
+@dp.message(F.text.in_([TEXTS["uz"]["btn_coord"], TEXTS["ru"]["btn_coord"]]))
+async def ask_coord(message: types.Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(GeoStates.waiting_coord)
+    await message.answer(
+        "🔄 **Koordinata kiriting:**\n"
+        "• **WGS84:** `38.97845, 66.86312`\n"
+        "• **DMS:** `38°58'42.4\"N 66°51'47.2\"E`\n"
+        "• **UTM:** `utm 42 314850.5 4316420.1`\n"
+        "• **SK-42:** `sk42 42 4316310.2 12314920.4`",
+        parse_mode="Markdown",
+    )
+
+
+@dp.message(F.text.in_([TEXTS["uz"]["btn_poly"], TEXTS["ru"]["btn_poly"]]))
+async def ask_polygon(message: types.Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(GeoStates.waiting_polygon)
+    await message.answer(
+        "📐 **Uchastka burchak nuqtalarini** kamida 3 ta qator qilib yuboring (`Lat, Lon`):\n\n"
+        "`38.97810, 66.86300`\n"
+        "`38.97850, 66.86300`\n"
+        "`38.97850, 66.86360`\n"
+        "`38.97810, 66.86360`",
+        parse_mode="Markdown",
+    )
+
+
+@dp.message(F.text.in_([TEXTS["uz"]["btn_split"], TEXTS["ru"]["btn_split"]]))
+async def ask_split(message: types.Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(GeoStates.waiting_split)
+    await message.answer(
+        "✂️ **Uchastkani teng bo'laklarga bo'lish:**\n\n"
+        "Birinchi qatorga bo'laklar sonini (`2`, `3`, `4`...), keyingi qatorlarga burchak koordinatalarini yozing:\n\n"
+        "Misol:\n"
+        "`2`\n"
+        "`38.97810, 66.86300`\n"
+        "`38.97850, 66.86300`\n"
+        "`38.97850, 66.86360`\n"
+        "`38.97810, 66.86360`",
+        parse_mode="Markdown",
+    )
+
+
+@dp.message(F.text.in_([TEXTS["uz"]["btn_rtk"], TEXTS["ru"]["btn_rtk"]]))
+async def ask_file(message: types.Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(GeoStates.waiting_spatial_file)
+    await message.answer(
+        "📡 **GNSS / RTK yoki GIS faylni yuboring:**\n"
+        "• **LandStar / Trimble / Leica (`.csv`, `.txt`, `.dat`):** `Nuqta, Lat/X, Lon/Y, Z, Kod` katalogini qatlamli **AutoCAD (.dxf)** va **Excel** ga o'giradi.\n"
+        "• **Excel (`.xlsx`):** `Lat` va `Lon` ustunlarini UTM / SK-42 ga o'giradi.\n"
+        "• **GIS fayllar (`.zip` SHP, `.geojson`, `.kml`, `.gpx`):** Maydon, DXF va Word Vedomost yaratadi.",
+        parse_mode="Markdown",
+    )
+
+
+@dp.message(F.text.in_([TEXTS["uz"]["btn_geotag"], TEXTS["ru"]["btn_geotag"]]))
+async def ask_geotag(message: types.Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(GeoStates.waiting_geotag_loc)
+    await message.answer(
+        "📸 **GeoTag GPS Foto shtamp:**\n\n"
+        "1️⃣ Avval rasm olingan joyning **Lokatsiyasini** yuboring (yoki koordinata yozing: `38.9784, 66.8631`).\n"
+        "2️⃣ Keyin o'sha joyning **rasmini** tashlaysiz — bot burchagiga rasmiy kadastr koordinata shtampi tushirib beradi!",
+        parse_mode="Markdown",
+    )
+
+
+@dp.message(F.text.in_([TEXTS["uz"]["btn_dist"], TEXTS["ru"]["btn_dist"]]))
+async def ask_distance(message: types.Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(GeoStates.waiting_distance)
+    await message.answer(
+        "📏 **2 ta nuqta koordinatasini** 2 qator qilib yuboring:\n\n"
+        "`38.97810, 66.86300`\n"
+        "`38.98250, 66.86910`",
+        parse_mode="Markdown",
+    )
+
+
+@dp.message(F.text.in_([TEXTS["uz"]["btn_buf"], TEXTS["ru"]["btn_buf"]]))
+async def ask_buffer(message: types.Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(GeoStates.waiting_buffer)
+    await message.answer(
+        "⭕ **Nuqta koordinatasi va radius (metrda)** ni yuboring:\n"
+        "Misol: `38.97845, 66.86312, 50`",
+        parse_mode="Markdown",
+    )
+
+
+@dp.message(F.text.in_([TEXTS["uz"]["btn_addr"], TEXTS["ru"]["btn_addr"]]))
+async def ask_address(message: types.Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(GeoStates.waiting_address)
+    await message.answer("🔎 Qidirilayotgan joy nomini yozing (masalan: `Yakkabog' tumani`):", parse_mode="Markdown")
+
+
+# --- 1. LOKATSIYA TAHLILI (+ YER TOIFASI + QIZIL CHIZIQ MUHOFAZA ZONALARI) ---
+@dp.message(F.location)
+async def handle_location(message: types.Message, state: FSMContext):
+    cur_state = await state.get_state()
+    uid = message.from_user.id
+    lat = message.location.latitude
+    lon = message.location.longitude
+    USER_LAST_COORDS[uid] = (lat, lon)
+
+    if cur_state == GeoStates.waiting_geotag_loc.state:
+        await state.set_state(GeoStates.waiting_geotag_photo)
+        await message.answer(
+            f"✅ Koordinata saqlandi: `{lat:.6f}, {lon:.6f}`\n\n📸 Endi **rasmni** yuboring!",
+            parse_mode="Markdown",
+        )
+        return
+
+    await state.clear()
+    db.register_user(uid, message.from_user.full_name, message.from_user.username)
+    t, _ = t_user(uid)
     if not check_access(uid):
         await message.answer(t["limit_reached"], parse_mode="Markdown")
         return
 
-    lat = message.location.latitude
-    lon = message.location.longitude
-    wait_msg = await message.answer("🛰 Kosmik surat, relyef va yer fondi toifasi tahlil qilinmoqda...")
-
+    wait_msg = await message.answer("🛰 Kosmik surat, yer fondi toifasi va muhofaza zonalari tekshirilmoqda...")
     loop = asyncio.get_running_loop()
     conv = gu.convert_wgs_to_all(lat, lon)
     dms_lat = gu.dd_to_dms(lat, True)
     dms_lon = gu.dd_to_dms(lon, False)
 
-    addr_elev, land_info, img_bio = await asyncio.gather(
+    addr_elev, land_info, prot_info, img_bio = await asyncio.gather(
         loop.run_in_executor(None, gu.get_address_and_elevation, lat, lon),
         loop.run_in_executor(None, gu.detect_land_category, lat, lon),
+        loop.run_in_executor(None, gu.check_protection_zones, lat, lon),
         loop.run_in_executor(None, gu.render_satellite_map, lat, lon, None),
     )
 
     elev_str = f"{addr_elev['elevation_m']} m" if addr_elev["elevation_m"] is not None else "Aniqlanmadi"
     admin_block = f"\n{land_info['details']}" if land_info.get("details") else ""
+
+    if prot_info["has_warnings"]:
+        prot_block = "\n⚠️ **MUHOFAZA ZONALARI / CHEKLOVLAR:**\n" + "\n".join(prot_info["warnings"])
+    else:
+        prot_block = "\n✅ **Muhofaza zonalari:** 100 m radiusda LEP/quvur/daryo cheklovi aniqlanmadi."
 
     caption = (
         f"📍 **KADASTR VA GEODEZIK TAHLIL**\n"
@@ -245,8 +418,10 @@ async def handle_location(message: types.Message, state: FSMContext):
         f"🧭 **DMS:** `{dms_lat}  {dms_lon}`\n"
         f"📐 **{conv['utm_name']}:** `X={conv['utm_x']:.2f} | Y={conv['utm_y']:.2f}`\n"
         f"🗺 **{conv['sk42_name']}:** `X={conv['sk42_x']:.2f} | Y={conv['sk42_y']:.2f}`\n"
-        f"⛰ **Balandlik (Dengiz sathidan):** `{elev_str}`\n"
-        f"🏠 **Manzil:** {addr_elev['address']}"
+        f"⛰ **Balandlik:** `{elev_str}`\n"
+        f"🏠 **Manzil:** {addr_elev['address']}\n"
+        f"━━━━━━━━━━━━━━━━━━━━"
+        f"{prot_block}"
     )
 
     await wait_msg.delete()
@@ -255,20 +430,151 @@ async def handle_location(message: types.Message, state: FSMContext):
     db.increment_usage(uid)
 
 
-# --- 2. KOORDINATA KONVERTOR ---
-@dp.message(F.text.in_([TEXTS["uz"]["btn_coord"], TEXTS["ru"]["btn_coord"]]))
-async def ask_coord(message: types.Message, state: FSMContext):
-    await state.set_state(GeoStates.waiting_coord)
-    await message.answer(
-        "🔄 **Koordinata kiriting** (quyidagi formatlardan birida):\n\n"
-        "1️⃣ **WGS84 (DD):** `38.97845, 66.86312`\n"
-        "2️⃣ **Gradus (DMS):** `38°58'42.4\"N 66°51'47.2\"E`\n"
-        "3️⃣ **UTM (41 yoki 42 zona):** `utm 42 314850.5 4316420.1`\n"
-        "4️⃣ **SK-42 (11 yoki 12 zona):** `sk42 42 4316310.2 12314920.4`",
+# --- GEOTAG LOKATSIYA MATN KO'RINISHIDA ---
+@dp.message(GeoStates.waiting_geotag_loc)
+async def process_geotag_loc_text(message: types.Message, state: FSMContext):
+    try:
+        lat, lon = gu.parse_dms_or_dd(message.text.strip())
+        USER_LAST_COORDS[message.from_user.id] = (lat, lon)
+        await state.set_state(GeoStates.waiting_geotag_photo)
+        await message.answer(
+            f"✅ Koordinata saqlandi: `{lat:.6f}, {lon:.6f}`\n\n📸 Endi **rasmni** yuboring!",
+            parse_mode="Markdown",
+        )
+    except Exception as e:
+        await message.answer(f"❌ Lokatsiya tugmasini bosing yoki `38.9784, 66.8631` ko'rinishida yozing: {e}")
+
+
+# --- GEOTAG FOTO QABUL QILISH ---
+@dp.message(F.photo)
+async def handle_photo_geotag(message: types.Message, state: FSMContext):
+    uid = message.from_user.id
+    t, _ = t_user(uid)
+    if not check_access(uid):
+        await message.answer(t["limit_reached"], parse_mode="Markdown")
+        return
+
+    coords = USER_LAST_COORDS.get(uid)
+    if not coords:
+        await state.set_state(GeoStates.waiting_geotag_loc)
+        await message.answer("📍 Avval ushbu rasmning **Lokatsiyasini** (yoki koordinatasini) yuboring!")
+        return
+
+    lat, lon = coords
+    photo = message.photo[-1]
+    file_obj = await bot.get_file(photo.file_id)
+    bio = await bot.download_file(file_obj.file_path)
+
+    loop = asyncio.get_running_loop()
+    stamped_bio = await loop.run_in_executor(None, gu.stamp_geotag_photo, bio.read(), lat, lon)
+
+    await message.answer_photo(
+        photo=BufferedInputFile(stamped_bio.getvalue(), filename="geotag_kadastr.jpg"),
+        caption=f"📸 **GeoTag Kadastr Shtampi tayyor!** (`{lat:.6f}, {lon:.6f}`)",
         parse_mode="Markdown",
     )
+    db.increment_usage(uid)
+    await state.clear()
 
 
+# --- KADASTR RAQAMI BO'YICHA QIDIRUV ---
+@dp.message(GeoStates.waiting_cad_num)
+async def process_cad_num(message: types.Message, state: FSMContext):
+    uid = message.from_user.id
+    t, _ = t_user(uid)
+    if not check_access(uid):
+        await message.answer(t["limit_reached"], parse_mode="Markdown")
+        return
+
+    try:
+        res = gu.lookup_cadastre_number(message.text.strip())
+        if res["found_polygon"] and len(res["pts"]) >= 3:
+            pts = res["pts"]
+            tmp_dir = tempfile.mkdtemp()
+            dxf_path = os.path.join(tmp_dir, "kadastr_uchastka.dxf")
+            info = gu.build_polygon_and_dxf(pts, dxf_path)
+            img_bio = gu.render_satellite_map(pts[0][0], pts[0][1], polygon_coords=pts)
+            await message.answer_photo(
+                photo=BufferedInputFile(img_bio.getvalue(), filename="cad_map.png"),
+                caption=(
+                    f"🏢 **KADASTR UCHASTKASI TOPILDI**\n"
+                    f"• Kadastr №: `{res['cad_num']}`\n"
+                    f"• Hudud: {res['region']}\n"
+                    f"• Maydon: `{info['area_sqm']:,.2f}` m² (`{info['area_sotix']:,.2f}` sotix)"
+                ),
+                parse_mode="Markdown",
+            )
+            await message.answer_document(FSInputFile(dxf_path), caption="📐 AutoCAD (.dxf)")
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        else:
+            await message.answer(
+                f"🏢 **KADASTR RAQAMI DEKODERI**\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n"
+                f"🔢 **Raqam:** `{res['cad_num']}`\n"
+                f"🗺 **Viloyat / Hudud:** {res['region']}\n"
+                f"📍 **Tuman/Zona kodi:** `{res['zone']}`\n"
+                f"🏘 **Massiv:** `{res['massiv']}` | **Kvartal:** `{res['kvartal']}`\n"
+                f"🏡 **Uchastka №:** `{res['uchastka']}`\n\n"
+                f"ℹ️ *Ushbu uchastkaning chegarasini kosmik xaritada chizish uchun burchak koordinatalarini **📐 Poligon & DXF** bo'limiga yuboring.*",
+                parse_mode="Markdown",
+            )
+        db.increment_usage(uid)
+        await state.clear()
+    except Exception as e:
+        await message.answer(f"❌ Xatolik: {e}")
+
+
+# --- UCHASTKANI TENG BO'LAKLARGA BO'LISH ---
+@dp.message(GeoStates.waiting_split)
+async def process_split(message: types.Message, state: FSMContext):
+    uid = message.from_user.id
+    t, _ = t_user(uid)
+    if not check_access(uid):
+        await message.answer(t["limit_reached"], parse_mode="Markdown")
+        return
+
+    lines = [l.strip() for l in message.text.strip().splitlines() if l.strip()]
+    if len(lines) < 4 or not lines[0].isdigit():
+        await message.answer("❌ 1-qatorga bo'laklar sonini (`2` yoki `3`), keyingi qatorlarga kamida 3 ta koordinata yozing.")
+        return
+
+    num_parts = int(lines[0])
+    pts = []
+    for line in lines[1:]:
+        try:
+            pts.append(gu.parse_dms_or_dd(line))
+        except Exception:
+            pass
+
+    if len(pts) < 3:
+        await message.answer("❌ Kamida 3 ta to'g'ri koordinata kiriting.")
+        return
+
+    tmp_dir = tempfile.mkdtemp()
+    try:
+        dxf_path = os.path.join(tmp_dir, f"bolingan_{num_parts}_qism.dxf")
+        res = gu.split_polygon_equal_parts(pts, num_parts, dxf_path)
+        parts_txt = "\n".join(
+            [f"• **#{p['part']}-qism:** `{p['area_sqm']:,.2f}` m² (`{p['area_sotix']:,.2f}` sotix)" for p in res["parts"]]
+        )
+        await message.answer(
+            f"✂️ **UCHASTKA {num_parts} TA TENG QISMGA BO'LINDI**\n"
+            f"━━━━━━━━━━━━━━━━━━━━\n"
+            f"📏 **Umumiy maydon:** `{res['total_sqm']:,.2f}` m²\n"
+            f"{parts_txt}\n"
+            f"🧭 **Proyeksiya:** {res['utm_name']}",
+            parse_mode="Markdown",
+        )
+        await message.answer_document(FSInputFile(dxf_path), caption="📐 Bo'lingan uchastka chizmasi (AutoCAD .dxf)")
+        db.increment_usage(uid)
+        await state.clear()
+    except Exception as e:
+        await message.answer(f"❌ Bo'lishda xatolik: {e}")
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+# --- KOORDINATA KONVERTOR ---
 @dp.message(GeoStates.waiting_coord)
 async def process_coord(message: types.Message, state: FSMContext):
     uid = message.from_user.id
@@ -282,52 +588,28 @@ async def process_coord(message: types.Message, state: FSMContext):
         low = txt.lower()
         if low.startswith("utm") or low.startswith("sk42"):
             parts = re.split(r"[\s,;]+", low)
-            sys_name = parts[0]
-            zone = int(parts[1])
-            x_val = float(parts[2])
-            y_val = float(parts[3])
-            lat, lon = gu.convert_metric_to_wgs(x_val, y_val, sys_name, zone)
+            lat, lon = gu.convert_metric_to_wgs(float(parts[2]), float(parts[3]), parts[0], int(parts[1]))
         else:
             lat, lon = gu.parse_dms_or_dd(txt)
 
         conv = gu.convert_wgs_to_all(lat, lon)
-        dms_lat = gu.dd_to_dms(lat, True)
-        dms_lon = gu.dd_to_dms(lon, False)
         land_info = gu.detect_land_category(lat, lon)
-
-        res = (
+        await message.answer(
             f"✅ **KONVERTATSIYA NATIJASI**\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"🌐 **WGS84 (DD):** `{lat:.6f}, {lon:.6f}`\n"
-            f"🧭 **DMS:** `{dms_lat}  {dms_lon}`\n"
+            f"🌐 **WGS84:** `{lat:.6f}, {lon:.6f}`\n"
+            f"🧭 **DMS:** `{gu.dd_to_dms(lat, True)}  {gu.dd_to_dms(lon, False)}`\n"
             f"📐 **{conv['utm_name']}:** `X={conv['utm_x']:.3f} | Y={conv['utm_y']:.3f}`\n"
             f"🗺 **{conv['sk42_name']}:** `X={conv['sk42_x']:.3f} | Y={conv['sk42_y']:.3f}`\n"
-            f"🏷 **Yer toifasi:** {land_info['category']} ({land_info['sub_type']})\n"
-            f"🔗 [Google Xaritada ochish](https://maps.google.com/?q={lat},{lon})"
+            f"🏷 **Yer toifasi:** {land_info['category']} ({land_info['sub_type']})",
+            parse_mode="Markdown",
         )
-        await message.answer(res, parse_mode="Markdown", disable_web_page_preview=True)
         db.increment_usage(uid)
         await state.clear()
     except Exception as e:
-        await message.answer(f"❌ Format xatosi: {e}\nQaytadan to'g'ri formatda yuboring.")
+        await message.answer(f"❌ Format xatosi: {e}")
 
 
-# --- 3. POLIGON & DXF + WORD VEDOMOST ---
-@dp.message(F.text.in_([TEXTS["uz"]["btn_poly"], TEXTS["ru"]["btn_poly"]]))
-async def ask_polygon(message: types.Message, state: FSMContext):
-    await state.set_state(GeoStates.waiting_polygon)
-    await message.answer(
-        "📐 **Uchastka burchak nuqtalarini** kamida 3 ta qator qilib yuboring (`Lat, Lon`):\n\n"
-        "Misol:\n"
-        "`38.97810, 66.86300`\n"
-        "`38.97850, 66.86300`\n"
-        "`38.97850, 66.86360`\n"
-        "`38.97810, 66.86360`\n\n"
-        "Bot avtomatik **Maydon (m², sotix, ga)**, **AutoCAD (.dxf)**, **Word Vedomost (.docx)** va **Kosmik chizma** yaratib beradi!",
-        parse_mode="Markdown",
-    )
-
-
+# --- POLIGON & DXF + WORD VEDOMOST ---
 @dp.message(GeoStates.waiting_polygon)
 async def process_polygon(message: types.Message, state: FSMContext):
     uid = message.from_user.id
@@ -336,64 +618,45 @@ async def process_polygon(message: types.Message, state: FSMContext):
         await message.answer(t["limit_reached"], parse_mode="Markdown")
         return
 
-    lines = [l.strip() for l in message.text.strip().splitlines() if l.strip()]
     pts = []
-    for line in lines:
+    for line in message.text.strip().splitlines():
         try:
-            lat, lon = gu.parse_dms_or_dd(line)
-            pts.append((lat, lon))
+            pts.append(gu.parse_dms_or_dd(line.strip()))
         except Exception:
             pass
 
     if len(pts) < 3:
-        await message.answer("❌ Kamida 3 ta to'g'ri koordinata qatori kiriting.")
+        await message.answer("❌ Kamida 3 ta to'g'ri koordinata kiriting.")
         return
 
     tmp_dir = tempfile.mkdtemp()
     try:
         dxf_path = os.path.join(tmp_dir, "uchastka_autocad.dxf")
         docx_path = os.path.join(tmp_dir, "kadastr_vedomost.docx")
-
         info = gu.build_polygon_and_dxf(pts, dxf_path)
         gu.generate_word_vedomost(info["gdf"], docx_path)
         img_bio = gu.render_satellite_map(pts[0][0], pts[0][1], polygon_coords=pts)
 
-        caption = (
-            f"📐 **UCHASTKA GEOMETRIK HISOBOTI**\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"📏 **Maydon:** `{info['area_sqm']:,.2f}` m²\n"
-            f"🏡 **Sotix:** `{info['area_sotix']:,.2f}` sotix\n"
-            f"🌾 **Gektar:** `{info['area_ha']:,.4f}` ga\n"
-            f"➰ **Perimetr:** `{info['perimeter_m']:,.2f}` m\n"
-            f"🧭 **Proyeksiya:** {info['utm_name']} ({info['points_count']} ta nuqta)"
-        )
         await message.answer_photo(
             photo=BufferedInputFile(img_bio.getvalue(), filename="polygon_map.png"),
-            caption=caption,
+            caption=(
+                f"📐 **UCHASTKA HISOBOTI**\n"
+                f"• Maydon: `{info['area_sqm']:,.2f}` m² (`{info['area_sotix']:,.2f}` sotix | `{info['area_ha']:,.4f}` ga)\n"
+                f"• Perimetr: `{info['perimeter_m']:,.2f}` m"
+            ),
             parse_mode="Markdown",
         )
-        await message.answer_document(FSInputFile(dxf_path), caption="📐 AutoCAD 2010+ (.dxf) chizmasi")
-        await message.answer_document(FSInputFile(docx_path), caption="📄 Burchak nuqtalari katalogi (Vedomost .docx)")
+        await message.answer_document(FSInputFile(dxf_path), caption="📐 AutoCAD (.dxf)")
+        await message.answer_document(FSInputFile(docx_path), caption="📄 Word Vedomost (.docx)")
         db.increment_usage(uid)
         await state.clear()
     except Exception as e:
-        await message.answer(f"❌ Xatolik yuz berdi: {e}")
+        await message.answer(f"❌ Xatolik: {e}")
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-# --- 4. MASOFA VA AZIMUT ---
-@dp.message(F.text.in_([TEXTS["uz"]["btn_dist"], TEXTS["ru"]["btn_dist"]]))
-async def ask_distance(message: types.Message, state: FSMContext):
-    await state.set_state(GeoStates.waiting_distance)
-    await message.answer(
-        "📏 **2 ta nuqta koordinatasini** 2 qator qilib yuboring:\n\n"
-        "`38.97810, 66.86300`\n"
-        "`38.98250, 66.86910`",
-        parse_mode="Markdown",
-    )
-
-
+# --- MASOFA VA AZIMUT ---
 @dp.message(GeoStates.waiting_distance)
 async def process_distance(message: types.Message, state: FSMContext):
     uid = message.from_user.id
@@ -406,16 +669,13 @@ async def process_distance(message: types.Message, state: FSMContext):
     if len(lines) < 2:
         await message.answer("❌ 2 ta nuqta koordinatasini 2 qatorda yuboring.")
         return
-
     try:
         lat1, lon1 = gu.parse_dms_or_dd(lines[0])
         lat2, lon2 = gu.parse_dms_or_dd(lines[1])
         res = gu.calc_distance_azimuth(lat1, lon1, lat2, lon2)
         await message.answer(
-            f"📏 **GEODEZIK MASOFA VA AZIMUT (WGS84)**\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"↔️ **Masofa (metr):** `{res['distance_m']:,.3f}` m\n"
-            f"🛣 **Masofa (km):** `{res['distance_km']:,.4f}` km\n"
+            f"📏 **MASOFA VA AZIMUT**\n"
+            f"↔️ **Masofa:** `{res['distance_m']:,.3f}` m (`{res['distance_km']:,.4f}` km)\n"
             f"🧭 **To'g'ri azimut:** `{res['forward_azimuth']:.4f}°`\n"
             f"🔄 **Teskari azimut:** `{res['back_azimuth']:.4f}°`",
             parse_mode="Markdown",
@@ -426,18 +686,7 @@ async def process_distance(message: types.Message, state: FSMContext):
         await message.answer(f"❌ Xatolik: {e}")
 
 
-# --- 5. BUFER (MUHOFAZA) ZONASI ---
-@dp.message(F.text.in_([TEXTS["uz"]["btn_buf"], TEXTS["ru"]["btn_buf"]]))
-async def ask_buffer(message: types.Message, state: FSMContext):
-    await state.set_state(GeoStates.waiting_buffer)
-    await message.answer(
-        "⭕ **Nuqta koordinatasi va radius (metrda)** ni yuboring:\n\n"
-        "Misol (`50` metrlik muhofaza zonasi uchun):\n"
-        "`38.97845, 66.86312, 50`",
-        parse_mode="Markdown",
-    )
-
-
+# --- BUFER ZONASI ---
 @dp.message(GeoStates.waiting_buffer)
 async def process_buffer(message: types.Message, state: FSMContext):
     uid = message.from_user.id
@@ -448,7 +697,7 @@ async def process_buffer(message: types.Message, state: FSMContext):
 
     parts = [p.strip() for p in re.split(r"[,;\s]+", message.text.strip()) if p.strip()]
     if len(parts) < 3:
-        await message.answer("❌ Format: `Lat, Lon, Radius_metr` (masalan: `38.97845, 66.86312, 100`)", parse_mode="Markdown")
+        await message.answer("❌ Format: `Lat, Lon, Radius_metr`", parse_mode="Markdown")
         return
 
     tmp_dir = tempfile.mkdtemp()
@@ -456,16 +705,13 @@ async def process_buffer(message: types.Message, state: FSMContext):
         lat, lon, rad = float(parts[0]), float(parts[1]), float(parts[2])
         gj_path = os.path.join(tmp_dir, f"buffer_{int(rad)}m.geojson")
         dxf_path = os.path.join(tmp_dir, f"buffer_{int(rad)}m.dxf")
-
         info = gu.create_buffer_zone(lat, lon, rad, gj_path, dxf_path)
         await message.answer(
-            f"⭕ **BUFER ZONASI TAYYOR ({rad} m)**\n"
-            f"• Maydon: `{info['area_sqm']:,.2f}` m² (`{info['area_ha']:,.4f}` ga)\n"
-            f"• Proyeksiya: {info['utm_name']}",
+            f"⭕ **BUFER ZONASI ({rad} m)**\n• Maydon: `{info['area_sqm']:,.2f}` m² (`{info['area_ha']:,.4f}` ga)",
             parse_mode="Markdown",
         )
-        await message.answer_document(FSInputFile(dxf_path), caption="📐 AutoCAD (.dxf) bufer")
-        await message.answer_document(FSInputFile(gj_path), caption="🌍 QGIS / ArcGIS (.geojson) bufer")
+        await message.answer_document(FSInputFile(dxf_path), caption="📐 AutoCAD (.dxf)")
+        await message.answer_document(FSInputFile(gj_path), caption="🌍 GeoJSON")
         db.increment_usage(uid)
         await state.clear()
     except Exception as e:
@@ -474,13 +720,7 @@ async def process_buffer(message: types.Message, state: FSMContext):
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-# --- 6. MANZIL -> KOORDINATA ---
-@dp.message(F.text.in_([TEXTS["uz"]["btn_addr"], TEXTS["ru"]["btn_addr"]]))
-async def ask_address(message: types.Message, state: FSMContext):
-    await state.set_state(GeoStates.waiting_address)
-    await message.answer("🔎 Qidirilayotgan joy yoki manzil nomini yozing (masalan: `Yakkabog' tumani` yoki `Toshkent, Olmazor`):", parse_mode="Markdown")
-
-
+# --- MANZIL -> KOORDINATA ---
 @dp.message(GeoStates.waiting_address)
 async def process_address(message: types.Message, state: FSMContext):
     uid = message.from_user.id
@@ -488,36 +728,22 @@ async def process_address(message: types.Message, state: FSMContext):
     if not check_access(uid):
         await message.answer(t["limit_reached"], parse_mode="Markdown")
         return
-
     try:
         lat, lon, full_addr = gu.geocode_text_address(message.text.strip())
         conv = gu.convert_wgs_to_all(lat, lon)
         await message.answer(
             f"📍 **TOPILGAN MANZIL:**\n{full_addr}\n\n"
             f"🌐 **WGS84:** `{lat:.6f}, {lon:.6f}`\n"
-            f"📐 **{conv['utm_name']}:** `X={conv['utm_x']:.2f} | Y={conv['utm_y']:.2f}`\n"
-            f"🔗 [Xaritada ko'rish](https://maps.google.com/?q={lat},{lon})",
+            f"📐 **{conv['utm_name']}:** `X={conv['utm_x']:.2f} | Y={conv['utm_y']:.2f}`",
             parse_mode="Markdown",
-            disable_web_page_preview=True,
         )
         db.increment_usage(uid)
         await state.clear()
     except Exception as e:
-        await message.answer(f"❌ Manzil topilmadi: {e}")
+        await message.answer(f"❌ Topilmadi: {e}")
 
 
-# --- 7. FAYLLARNI QAYTA ISHLASH (EXCEL, SHP ZIP, KML, GEOJSON, GPX) ---
-@dp.message(F.text.in_([TEXTS["uz"]["btn_file"], TEXTS["ru"]["btn_file"]]))
-async def ask_file(message: types.Message, state: FSMContext):
-    await state.set_state(GeoStates.waiting_spatial_file)
-    await message.answer(
-        "📂 **Faylni yuboring:**\n"
-        "• **Excel (`.xlsx`):** `Lat` va `Lon` ustunlarini avtomatik **UTM** va **SK-42** ga o'girib beradi.\n"
-        "• **GIS fayllar (`.zip` Shapefile, `.geojson`, `.kml`, `.gpx`):** Maydon, Perimetr, **AutoCAD (.dxf)** va **Word Vedomost (.docx)** yaratadi.",
-        parse_mode="Markdown",
-    )
-
-
+# --- BARCHA FAYLLAR (GNSS/RTK CSV/TXT/DAT, EXCEL, SHP, KML, GEOJSON) ---
 @dp.message(F.document)
 async def handle_document(message: types.Message, state: FSMContext):
     uid = message.from_user.id
@@ -536,14 +762,26 @@ async def handle_document(message: types.Message, state: FSMContext):
         file_obj = await bot.get_file(doc.file_id)
         await bot.download_file(file_obj.file_path, in_path)
 
+        # GNSS / RTK dala syomkasi fayllari (.csv, .txt, .dat)
+        if fname.endswith((".csv", ".txt", ".dat")):
+            out_dxf = os.path.join(tmp_dir, "rtk_syomka_qatlamli.dxf")
+            out_xlsx = os.path.join(tmp_dir, "rtk_katalog_utm.xlsx")
+            res = gu.process_rtk_survey_file(in_path, out_dxf, out_xlsx)
+            layers_str = ", ".join(res["layers"])
+            await message.answer_document(
+                FSInputFile(out_dxf),
+                caption=f"📡 **GNSS/RTK Dala Syomkasi AutoCAD (.dxf)**\n• Nuqtalar soni: **{res['count']}** ta\n• Qatlamlar: `{layers_str}`",
+                parse_mode="Markdown",
+            )
+            await message.answer_document(FSInputFile(out_xlsx), caption="📊 Koordinatalar katalogi (.xlsx)")
+            db.increment_usage(uid)
+            await state.clear()
+            return
+
         if fname.endswith((".xlsx", ".xls")):
             out_xlsx = os.path.join(tmp_dir, "konvertatsiya_utm_sk42.xlsx")
             cnt = gu.process_excel_batch(in_path, out_xlsx)
-            await message.answer_document(
-                FSInputFile(out_xlsx),
-                caption=f"✅ Jami **{cnt}** ta nuqta UTM va SK-42 tizimlariga o'girildi!",
-                parse_mode="Markdown",
-            )
+            await message.answer_document(FSInputFile(out_xlsx), caption=f"✅ **{cnt}** ta nuqta o'girildi!", parse_mode="Markdown")
             db.increment_usage(uid)
             await state.clear()
             return
@@ -562,15 +800,11 @@ async def handle_document(message: types.Message, state: FSMContext):
             pts = [(lat, lon) for lon, lat in list(poly.exterior.coords)[:-1]]
             dxf_path = os.path.join(tmp_dir, "gis_export.dxf")
             docx_path = os.path.join(tmp_dir, "gis_vedomost.docx")
-
             info = gu.build_polygon_and_dxf(pts, dxf_path)
             gu.generate_word_vedomost(gdf, docx_path)
 
             await message.answer(
-                f"📂 **GIS FAYL TAHLILI**\n"
-                f"• Maydon: `{info['area_sqm']:,.2f}` m² (`{info['area_sotix']:,.2f}` sotix | `{info['area_ha']:,.4f}` ga)\n"
-                f"• Perimetr: `{info['perimeter_m']:,.2f}` m\n"
-                f"• Proyeksiya: {info['utm_name']}",
+                f"📂 **GIS FAYL TAHLILI**\n• Maydon: `{info['area_sqm']:,.2f}` m² (`{info['area_sotix']:,.2f}` sotix)",
                 parse_mode="Markdown",
             )
             await message.answer_document(FSInputFile(dxf_path), caption="📐 AutoCAD (.dxf)")
@@ -579,57 +813,11 @@ async def handle_document(message: types.Message, state: FSMContext):
             await state.clear()
             return
 
-        await message.answer("❌ Qo'llab-quvvatlanadigan formatlar: `.xlsx`, `.zip` (SHP), `.geojson`, `.kml`, `.gpx`")
+        await message.answer("❌ Qo'llab-quvvatlanadigan formatlar: `.csv`, `.txt`, `.dat`, `.xlsx`, `.zip` (SHP), `.geojson`, `.kml`, `.gpx`")
     except Exception as e:
         await message.answer(f"❌ Faylni o'qishda xatolik: {e}")
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
-
-
-# --- 8. VIP / PROFIL VA AVTOMATIK TO'LOV ---
-@dp.message(F.text.in_([TEXTS["uz"]["btn_vip"], TEXTS["ru"]["btn_vip"]]))
-async def show_vip(message: types.Message, state: FSMContext):
-    await state.clear()
-    uid = message.from_user.id
-    db.register_user(uid, message.from_user.full_name, message.from_user.username)
-    u = db.get_user(uid)
-    status = "💎 VIP (Cheksiz)" if (u["is_vip"] == 1 or uid == ADMIN_ID) else f"🆓 Bepul ({u['daily_count']}/5)"
-    phone_str = u["phone"] if u["phone"] else "Kiritilmagan"
-
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="💳 VIP sotib olish (Avtomatik)", callback_data="buy_vip_auto")]
-        ]
-    )
-    text = (
-        f"👤 **Profil ID:** `{uid}`\n"
-        f"📞 **Telefon:** `{phone_str}`\n"
-        f"📊 **Tarif:** {status}\n\n"
-        f"💎 **VIP imkoniyatlari:**\n"
-        f"• Kunlik 5 ta cheklov olib tashlanadi (Cheksiz)\n"
-        f"• Barcha DXF, Word Vedomost va Excel konvertatsiyalar\n"
-        f"• To'lovdan so'ng 5 soniyada avtomatik faollashadi!"
-    )
-    await message.answer(text, reply_markup=kb, parse_mode="Markdown")
-
-
-@dp.callback_query(F.data == "buy_vip_auto")
-async def process_buy_vip(callback: types.CallbackQuery):
-    uid = callback.from_user.id
-    unique_sum = generate_unique_amount(uid)
-    formatted_sum = f"{unique_sum:,}".replace(",", " ")
-
-    text = (
-        f"💳 **VIP obuna uchun avtomatik to'lov**\n\n"
-        f"1️⃣ Quyidagi kartaga **ANIQ** ko'rsatilgan summani o'tkazing:\n"
-        f"💰 Summa: `{formatted_sum}` so'm\n"
-        f"💳 Karta: `{CARD_NUMBER}`\n"
-        f"👤 Egasi: **{CARD_HOLDER}**\n\n"
-        f"⚠️ **Muhim:** Summani tiyinigacha aniq (`{unique_sum}`) kiriting! "
-        f"Tizim aynan shu summa orqali sizni taniydi va to'lov o'tishi bilan **5 soniyada VIP avtomatik yoqiladi**.\n"
-        f"⏳ Amal qilish muddati: **15 daqiqa**."
-    )
-    await callback.message.edit_text(text, parse_mode="Markdown")
 
 
 # --- WEB SERVER VA AVTOMATIK TO'LOV WEBHOOK ---
@@ -649,7 +837,6 @@ async def handle_payment_webhook(request):
         sms_text = await request.text()
 
     clean_digits = re.sub(r"[\s,.]", "", sms_text)
-
     matched_amount = None
     matched_uid = None
     for amt, info in list(PENDING_PAYMENTS.items()):
@@ -664,16 +851,11 @@ async def handle_payment_webhook(request):
         try:
             await bot.send_message(
                 matched_uid,
-                f"🎉 **To'lov muvaffaqiyatli qabul qilindi!** (`{matched_amount}` so'm)\n\n"
-                f"✅ Sizning **VIP** obunangiz avtomatik faollashtirildi!",
+                f"🎉 **To'lov qabul qilindi!** (`{matched_amount}` so'm)\n✅ **VIP** obunangiz faollashtirildi!",
                 parse_mode="Markdown",
             )
             if ADMIN_ID:
-                await bot.send_message(
-                    ADMIN_ID,
-                    f"💰 **Yangi avtomatik to'lov!**\n• User ID: `{matched_uid}`\n• Summa: `{matched_amount}` so'm",
-                    parse_mode="Markdown",
-                )
+                await bot.send_message(ADMIN_ID, f"💰 Yangi to'lov: User `{matched_uid}` — `{matched_amount}` so'm", parse_mode="Markdown")
         except Exception:
             pass
         return web.Response(text="VIP activated")
