@@ -1,6 +1,7 @@
 import os
 import re
 import math
+import base64
 import zipfile
 import requests
 import ezdxf
@@ -488,8 +489,6 @@ def detect_land_category(lat: float, lon: float) -> dict:
     }
 
 
-# --- YANGI QO'SHILGAN 5 TA KADASTR VA GEODEZIYA FUNKSIYALARI ---
-
 def lookup_cadastre_number(cad_num: str) -> dict:
     """O'zbekiston kadastr raqamini tahlil qiladi va ochiq geoportallardan uchastka chegarasini qidiradi."""
     clean = re.sub(r"[^0-9:]", "", cad_num.strip())
@@ -763,3 +762,38 @@ def check_protection_zones(lat: float, lon: float) -> dict:
         pass
 
     return {"has_warnings": len(warnings) > 0, "warnings": warnings}
+
+
+def ask_gemini_kadastr(prompt: str, image_bytes: bytes = None) -> str:
+    """Google Gemini API orqali O'zbekiston kadastr, geodeziya va yer qonunchiligi bo'yicha AI tahlil beradi."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return "⚠️ Serverda `GEMINI_API_KEY` sozlanmagan. Admin bilan bog'laning."
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+    system_prompt = (
+        "Sen O'zbekiston Respublikasi kadastr, geodeziya, kartografiya va yer tuzish bo'yicha "
+        "professional muhandis-ekspertsan (@kadastr_geo_bot). Javoblarni o'zbek tilida, aniq, "
+        "O'zbekiston Yer kodeksi, O'RQ-937-sonli qonun va shaharsozlik normalariga asoslangan holda, "
+        "qisqa va tushunarli qilib ber."
+    )
+
+    parts = [{"text": f"{system_prompt}\n\nFoydalanuvchi so'rovi: {prompt}"}]
+    if image_bytes:
+        b64_img = base64.b64encode(image_bytes).decode("utf-8")
+        parts.append({
+            "inline_data": {
+                "mime_type": "image/jpeg",
+                "data": b64_img
+            }
+        })
+
+    payload = {"contents": [{"parts": parts}]}
+    try:
+        resp = requests.post(url, json=payload, timeout=25)
+        if resp.status_code == 200:
+            data = resp.json()
+            return data["candidates"][0]["content"]["parts"][0]["text"]
+        return f"❌ Gemini API xatosi ({resp.status_code}): {resp.text[:200]}"
+    except Exception as e:
+        return f"❌ AI ulanishida xatolik: {e}"
