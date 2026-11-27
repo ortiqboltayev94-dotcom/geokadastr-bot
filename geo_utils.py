@@ -797,3 +797,55 @@ def ask_gemini_kadastr(prompt: str, image_bytes: bytes = None) -> str:
         return f"❌ Gemini API xatosi ({resp.status_code}): {resp.text[:200]}"
     except Exception as e:
         return f"❌ AI ulanishida xatolik: {e}"
+
+
+# --- PDF BIRLASHTIRISH VA KERAKSIZ VARAQLARNI O'CHIRISH ---
+
+def parse_page_numbers(spec: str, total_pages: int) -> set[int]:
+    """'2, 4-6' ko'rinishidagi matndan 0-indeksli sahifa raqamlarini ajratib oladi."""
+    pages = set()
+    for part in re.split(r"[,;\s]+", spec.strip()):
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-", 1)
+            if a.isdigit() and b.isdigit():
+                for p in range(int(a), int(b) + 1):
+                    if 1 <= p <= total_pages:
+                        pages.add(p - 1)
+        elif part.isdigit():
+            p = int(part)
+            if 1 <= p <= total_pages:
+                pages.add(p - 1)
+    return pages
+
+
+def get_pdf_page_count(pdf_path: str) -> int:
+    from pypdf import PdfReader
+    return len(PdfReader(pdf_path).pages)
+
+
+def merge_pdf_files(pdf_items: list[dict], out_pdf_path: str) -> int:
+    """
+    pdf_items: [{"path": "...", "skip_pages": {0, 3}}, ...]
+    Keraksiz sahifalarni tashlab, qolganlarini bitta PDF ga birlashtiradi.
+    """
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter()
+    for item in pdf_items:
+        reader = PdfReader(item["path"])
+        skip = item.get("skip_pages", set())
+        for idx, page in enumerate(reader.pages):
+            if idx not in skip:
+                writer.add_page(page)
+
+    if len(writer.pages) == 0:
+        raise ValueError("Barcha sahifalar o'chirib yuborildi! Kamida 1 ta sahifa qolishi kerak.")
+
+    with open(out_pdf_path, "wb") as f_out:
+        writer.write(f_out)
+
+    total_pages = len(writer.pages)
+    writer.close()
+    return total_pages
