@@ -49,14 +49,16 @@ class GeoStates(StatesGroup):
     waiting_split = State()
     waiting_geotag_loc = State()
     waiting_geotag_photo = State()
+    waiting_ai = State()
 
 
 TEXTS = {
     "uz": {
         "welcome": (
             "🌍 **GeoKadastr Pro (@kadastr_geo_bot)** tizimiga xush kelibsiz!\n\n"
-            "Barcha kadastr va dala geodeziya vositalari bir joyda:\n"
+            "Barcha kadastr, geodeziya va sun'iy intellekt vositalari bir joyda:\n"
             "• 🛰 Lokatsiya tahlili + Yer toifasi + Qizil chiziq tekshiruvi\n"
+            "• 🤖 AI Kadastr Ekspert (Qonunchilik va hujjat/rasm tahlili)\n"
             "• 🏢 Kadastr raqami bo'yicha qidiruv\n"
             "• 📡 GNSS/RTK (.csv/.txt/.dat) ➔ AutoCAD DXF\n"
             "• ✂️ Uchastkani teng bo'laklarga bo'lish\n"
@@ -64,6 +66,7 @@ TEXTS = {
             "👇 Kerakli bo'limni tanlang yoki to'g'ridan-to'g'ri **Lokatsiya** yuboring:"
         ),
         "btn_loc": "📍 Lokatsiya (Tahlil + Qizil chiziq)",
+        "btn_ai": "🤖 AI Kadastr Ekspert",
         "btn_cad": "🏢 Kadastr raqami",
         "btn_coord": "🔄 Koordinata konvertor",
         "btn_poly": "📐 Poligon & DXF / Vedomost",
@@ -86,6 +89,7 @@ TEXTS = {
             "👇 Выберите раздел или отправьте **Геолокацию**:"
         ),
         "btn_loc": "📍 Локация (Анализ + Красная линия)",
+        "btn_ai": "🤖 AI Кадастр Эксперт",
         "btn_cad": "🏢 Кадастровый номер",
         "btn_coord": "🔄 Конвертер координат",
         "btn_poly": "📐 Полигон & DXF / Ведомость",
@@ -115,12 +119,12 @@ def main_menu(lang: str = "uz") -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text=t["btn_loc"], request_location=True)],
-            [KeyboardButton(text=t["btn_cad"]), KeyboardButton(text=t["btn_coord"])],
-            [KeyboardButton(text=t["btn_poly"]), KeyboardButton(text=t["btn_split"])],
-            [KeyboardButton(text=t["btn_rtk"]), KeyboardButton(text=t["btn_geotag"])],
-            [KeyboardButton(text=t["btn_dist"]), KeyboardButton(text=t["btn_buf"])],
-            [KeyboardButton(text=t["btn_addr"]), KeyboardButton(text=t["btn_vip"])],
-            [KeyboardButton(text=t["btn_lang"])],
+            [KeyboardButton(text=t["btn_ai"]), KeyboardButton(text=t["btn_cad"])],
+            [KeyboardButton(text=t["btn_coord"]), KeyboardButton(text=t["btn_poly"])],
+            [KeyboardButton(text=t["btn_split"]), KeyboardButton(text=t["btn_rtk"])],
+            [KeyboardButton(text=t["btn_geotag"]), KeyboardButton(text=t["btn_dist"])],
+            [KeyboardButton(text=t["btn_buf"]), KeyboardButton(text=t["btn_addr"])],
+            [KeyboardButton(text=t["btn_vip"]), KeyboardButton(text=t["btn_lang"])],
         ],
         resize_keyboard=True,
     )
@@ -230,7 +234,7 @@ async def show_vip(message: types.Message, state: FSMContext):
         f"📊 **Tarif:** {status}\n\n"
         f"💎 **VIP imkoniyatlari:**\n"
         f"• Kunlik 5 ta cheklov olib tashlanadi (Cheksiz)\n"
-        f"• Barcha DXF, RTK, Uchastka bo'lish va GeoTag funksiyalar\n"
+        f"• AI Kadastr Ekspert, DXF, RTK, Uchastka bo'lish va GeoTag\n"
         f"• To'lovdan so'ng 5 soniyada avtomatik faollashadi!",
         reply_markup=kb,
         parse_mode="Markdown",
@@ -248,6 +252,20 @@ async def process_buy_vip(callback: types.CallbackQuery):
         f"💳 Karta: `{CARD_NUMBER}`\n"
         f"👤 Egasi: **{CARD_HOLDER}**\n\n"
         f"⚠️ **Muhim:** Summani aniq (`{unique_sum}`) kiriting! To'lov o'tishi bilan **5 soniyada VIP avtomatik yoqiladi** (15 daqiqa amal qiladi).",
+        parse_mode="Markdown",
+    )
+
+
+@dp.message(F.text.in_([TEXTS["uz"]["btn_ai"], TEXTS["ru"]["btn_ai"]]))
+async def ask_ai_mode(message: types.Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(GeoStates.waiting_ai)
+    await message.answer(
+        "🤖 **AI Kadastr va Geodeziya Eksperti ishga tushdi!**\n\n"
+        "Istalgan savolingizni yozing yoki **kadastr hujjati / yer uchastkasi rasmini** yuboring:\n"
+        "• *Qishloq xo'jaligi yerini toifasini o'zgartirish tartibi qanday?*\n"
+        "• *O'RQ-937 bo'yicha o'zboshimchalik bilan qurilgan uyni rasmiylashtirish*\n"
+        "• *Kadastr pasporti rasmidan ma'lumotlarni o'qib berish*",
         parse_mode="Markdown",
     )
 
@@ -361,6 +379,44 @@ async def ask_address(message: types.Message, state: FSMContext):
     await state.clear()
     await state.set_state(GeoStates.waiting_address)
     await message.answer("🔎 Qidirilayotgan joy nomini yozing (masalan: `Yakkabog' tumani`):", parse_mode="Markdown")
+
+
+# --- AI EKSPERT HANDLERLARI (RASM VA MATN) ---
+@dp.message(GeoStates.waiting_ai, F.photo)
+async def process_ai_photo(message: types.Message, state: FSMContext):
+    uid = message.from_user.id
+    t, _ = t_user(uid)
+    if not check_access(uid):
+        await message.answer(t["limit_reached"], parse_mode="Markdown")
+        return
+
+    wait_msg = await message.answer("🧠 AI rasmni tahlil qilmoqda...")
+    photo = message.photo[-1]
+    file_obj = await bot.get_file(photo.file_id)
+    bio = await bot.download_file(file_obj.file_path)
+    user_prompt = message.caption or "Ushbu rasmni kadastr va geodeziya nuqtai nazaridan batafsil tahlil qilib ber."
+
+    loop = asyncio.get_running_loop()
+    reply = await loop.run_in_executor(None, gu.ask_gemini_kadastr, user_prompt, bio.read())
+    await wait_msg.delete()
+    await message.answer(reply)
+    db.increment_usage(uid)
+
+
+@dp.message(GeoStates.waiting_ai)
+async def process_ai_text(message: types.Message, state: FSMContext):
+    uid = message.from_user.id
+    t, _ = t_user(uid)
+    if not check_access(uid):
+        await message.answer(t["limit_reached"], parse_mode="Markdown")
+        return
+
+    wait_msg = await message.answer("🧠 AI javob tayyorlamoqda...")
+    loop = asyncio.get_running_loop()
+    reply = await loop.run_in_executor(None, gu.ask_gemini_kadastr, message.text.strip(), None)
+    await wait_msg.delete()
+    await message.answer(reply)
+    db.increment_usage(uid)
 
 
 # --- 1. LOKATSIYA TAHLILI (+ YER TOIFASI + QIZIL CHIZIQ MUHOFAZA ZONALARI) ---
@@ -762,7 +818,6 @@ async def handle_document(message: types.Message, state: FSMContext):
         file_obj = await bot.get_file(doc.file_id)
         await bot.download_file(file_obj.file_path, in_path)
 
-        # GNSS / RTK dala syomkasi fayllari (.csv, .txt, .dat)
         if fname.endswith((".csv", ".txt", ".dat")):
             out_dxf = os.path.join(tmp_dir, "rtk_syomka_qatlamli.dxf")
             out_xlsx = os.path.join(tmp_dir, "rtk_katalog_utm.xlsx")
