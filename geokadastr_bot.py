@@ -1,502 +1,609 @@
+from __future__ import annotations
+
 import asyncio
+import html
+import importlib
+import io
 import json
 import logging
 import os
-import sqlite3
+import re
 import tempfile
-from datetime import datetime
 from pathlib import Path
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from typing import Any
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import (
-    FSInputFile,
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     KeyboardButton,
     Message,
     ReplyKeyboardMarkup,
     WebAppInfo,
 )
 
-logging.basicConfig(level=logging.INFO)
+import geo_utils as gu
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+)
+logger = logging.getLogger("geokadastr_bot")
 
 BASE_DIR = Path(__file__).resolve().parent
-DEVELOPER_NAME = "Ortiq Boltayev (GIS_OLAMI)"
-BOT_TOKEN = os.getenv("9290322468:AAErFsd1UmnkBxBCYLQgYfZfBIzQ2Q47CFI", "").strip()
-OPENAI_API_KEY = os.getenv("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", "").strip()
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
-MINI_APP_URL = os.getenv("MINI_APP_URL", "https://geokadastr-miniapp.vercel.app/").strip()
-DB_PATH = os.getenv("BOT_DB_PATH", str(BASE_DIR / "geokadastr_bot.db")).strip()
 
+# Muhit o'zgaruvchilari (Render Environment)
+BOT_TOKEN: str = (
+    os.getenv("BOT_TOKEN")
+    or os.getenv("TELEGRAM_BOT_TOKEN")
+    or os.getenv("TOKEN")
+    or ""
+).strip()
+OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "").strip()
+GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
+CARD_NUMBER: str = os.getenv("CARD_NUMBER", "").strip()
+BASE_VIP_PRICE: str = os.getenv("BASE_VIP_PRICE", "29 000 so'm").strip()
 
-def _resolve_boundaries_path() -> Path:
-    env_path = os.getenv("UZ_BOUNDARIES_PATH", "").strip()
-    if env_path:
-        p = Path(env_path)
-        return p if p.is_absolute() else (BASE_DIR / p)
-    for candidate in (
-        BASE_DIR / "data" / "uz_admin_boundaries.geojson",
-        Path("data/uz_admin_boundaries.geojson"),
-        BASE_DIR / "uz_admin_boundaries.geojson",
-    ):
-        if candidate.exists():
-            return candidate
-    return BASE_DIR / "data" / "uz_admin_boundaries.geojson"
+MINI_APP_URL: str = os.getenv(
+    "MINI_APP_URL",
+    "https://geokadastr-miniapp.vercel.app",
+).strip()
 
+_raw_admin_id = os.getenv("ADMIN_ID", "").strip()
+ADMIN_ID: int | None = int(_raw_admin_id) if _raw_admin_id.isdigit() else None
 
-BOUNDARIES_PATH = _resolve_boundaries_path()
+# Ixtiyoriy database.py va texts.py modullarini xavfsiz ulash
+db_module: Any | None = None
+texts_module: Any | None = None
+for mod_name in ("database", "texts"):
+    try:
+        loaded = importlib.import_module(mod_name)
+        if mod_name == "database":
+            db_module = loaded
+        elif mod_name == "texts":
+            texts_module = loaded
+    except Exception as exc:
+        logger.warning("Ixtiyoriy modul '%s' yuklanmadi: %s", mod_name, exc)
 
 router = Router()
 
-_ADMIN_FEATURES: list[dict] = []
+# Foydalanuvchi bo'yicha qisqa AI suhbat tarixi
+_CHAT_HISTORY: dict[int, list[dict[str, str]]] = {}
 
 
-def _point_in_ring(lon: float, lat: float, ring: list) -> bool:
-    inside = False
-    n = len(ring)
-    if n < 3:
-        return False
-    for i in range(n):
-        x1, y1 = float(ring[i][0]), float(ring[i][1])
-        x2, y2 = float(ring[(i + 1) % n][0]), float(ring[(i + 1) % n][1])
-        if (y1 > lat) != (y2 > lat):
-            x_intersect = x1 + (lat - y1) * (x2 - x1) / ((y2 - y1) or 1e-12)
-            if lon < x_intersect:
-                inside = not inside
-    return inside
+class BotStates(StatesGroup):
+    waiting_address_to_coord = State()
+    waiting_coord_to_address = State()
+    waiting_distance_points = State()
+    waiting_ai_question = State()
+    waiting_pdf_merge = State()
 
 
-def _point_in_polygon_coords(lon: float, lat: float, poly_coords: list) -> bool:
-    if not poly_coords:
-        return False
-    if not _point_in_ring(lon, lat, poly_coords[0]):
-        return False
-    for hole in poly_coords[1:]:
-        if _point_in_ring(lon, lat, hole):
-            return False
-    return True
-
-
-def _load_admin_boundaries() -> list[dict]:
-    global _ADMIN_FEATURES
-    if _ADMIN_FEATURES:
-        return _ADMIN_FEATURES
-    path = _resolve_boundaries_path()
-    if not path.exists():
-        logging.warning("Chegaralar fayli topilmadi: %s", path)
-        return []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        feats = data.get("features") if isinstance(data, dict) else []
-        if isinstance(feats, list):
-            _ADMIN_FEATURES = feats
-            logging.info("Chegaralar yuklandi: %d ta obyekt (%s)", len(_ADMIN_FEATURES), path)
-    except Exception as exc:
-        logging.warning("uz_admin_boundaries.geojson o‘qilmadi: %s", exc)
-        _ADMIN_FEATURES = []
-    return _ADMIN_FEATURES
-
-
-def detect_region_for_geojson(geojson_obj: dict) -> str:
-    try:
-        feats = geojson_obj.get("features") or []
-        if not feats:
-            return "Hudud aniqlanmadi"
-        geom = feats[0].get("geometry") or {}
-        gtype = geom.get("type")
-        coords = geom.get("coordinates")
-
-        if gtype == "Polygon" and coords:
-            ring = coords[0]
-        elif gtype == "MultiPolygon" and coords:
-            ring = coords[0][0]
-        else:
-            return "Hudud aniqlanmadi"
-
-        lons = [float(c[0]) for c in ring]
-        lats = [float(c[1]) for c in ring]
-        lon_c = sum(lons) / len(lons)
-        lat_c = sum(lats) / len(lats)
-
-        matches: list[str] = []
-        for feat in _load_admin_boundaries():
-            f_geom = feat.get("geometry") or {}
-            f_type = f_geom.get("type")
-            f_coords = f_geom.get("coordinates") or []
-            props = feat.get("properties") or {}
-            label = (
-                props.get("name:uz")
-                or props.get("name_uz")
-                or props.get("ADM1_EN")
-                or props.get("shapeName")
-                or props.get("name")
-            )
-            matched = False
-            if f_type == "Polygon":
-                matched = _point_in_polygon_coords(lon_c, lat_c, f_coords)
-            elif f_type == "MultiPolygon":
-                matched = any(_point_in_polygon_coords(lon_c, lat_c, p) for p in f_coords)
-            if matched and label and str(label) not in matches:
-                matches.append(str(label))
-
-        if matches:
-            return " · ".join(matches[:2])
-
-        if 38.0 <= lat_c <= 40.2 and 65.0 <= lon_c <= 68.0:
-            return "Qashqadaryo viloyati"
-        if 40.8 <= lat_c <= 41.6 and 68.8 <= lon_c <= 70.2:
-            return "Toshkent viloyati / Toshkent shahri"
-        return f"Markaz: {lat_c:.5f}, {lon_c:.5f}"
-    except Exception:
-        return "Hudud aniqlanmadi"
-
-
-def ask_openai_gis(
-    question: str,
-    land_category: str,
-    era: str,
-    centroid: dict | None,
-    points: list,
-) -> str:
-    if not OPENAI_API_KEY:
-        return (
-            "OPENAI_API_KEY sozlanmagan. Render Environment bo‘limiga OPENAI_API_KEY "
-            "qo‘shilsa, AI kadastr va yer fondi tahlili avtomatik ishlaydi."
+def main_menu_keyboard() -> ReplyKeyboardMarkup:
+    rows: list[list[KeyboardButton]] = [
+        [
+            KeyboardButton(text="🔍 Manzil → Koordinata"),
+            KeyboardButton(text="📍 Koordinata → Manzil"),
+        ],
+        [
+            KeyboardButton(text="📏 Masofa va Azimut"),
+            KeyboardButton(text="🤖 AI Kadastr Ekspert"),
+        ],
+        [
+            KeyboardButton(text="📄 PDF Birlashtirish"),
+            KeyboardButton(text="ℹ️ Ma'lumot / VIP"),
+        ],
+    ]
+    if MINI_APP_URL.startswith("https://"):
+        rows.append(
+            [
+                KeyboardButton(
+                    text="🗺 GeoKadastr Pro Mini App",
+                    web_app=WebAppInfo(url=MINI_APP_URL),
+                )
+            ]
         )
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
-    context_text = (
-        f"Savol: {question}\n"
-        f"Yer toifasi: {land_category}\n"
-        f"Sun'iy yo'ldosh davri: {era}\n"
-        f"Nuqtalar soni: {len(points)}\n"
-        f"Markaz koordinatasi: {centroid}\n"
-        f"Ma'lumotnoma: O'zbekiston yer fondi jami 44 892,1 ming ga (8 toifa), "
-        f"sug'oriladigan yerlar ~9,8% (~4,4 mln ga), UZKAD raqamlashtirish ~95% (42,6 mln ga)."
+
+def cancel_inline_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="❌ Bekor qilish", callback_data="cancel_action")]
+        ]
     )
 
-    body = json.dumps(
-        {
-            "model": OPENAI_MODEL,
-            "temperature": 0.3,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": (
-                        "Siz GeoKadastr Pro tizimining geodeziya, kartografiya va yer kadastri bo‘yicha "
-                        "AI yordamchisisiz. Javobni qisqa, aniq, amaliy va o‘zbek tilida bering."
-                    ),
-                },
-                {"role": "user", "content": context_text},
-            ],
+
+def _append_history(user_id: int, role: str, content: str) -> None:
+    items = _CHAT_HISTORY.setdefault(user_id, [])
+    items.append({"role": role, "content": content})
+    if len(items) > 12:
+        del items[:-12]
+
+
+def _get_history(user_id: int) -> list[dict[str, str]]:
+    return list(_CHAT_HISTORY.get(user_id, []))
+
+
+def _reverse_geocode_nominatim(lat: float, lon: float) -> dict[str, Any] | None:
+    import urllib.parse
+    import urllib.request
+
+    url = (
+        f"https://nominatim.openstreetmap.org/reverse"
+        f"?lat={urllib.parse.quote(str(lat))}&lon={urllib.parse.quote(str(lon))}"
+        f"&format=json&addressdetails=1"
+    )
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": getattr(gu, "USER_AGENT", "GeoKadastrProBot/1.0"),
+            "Accept-Language": "uz,ru,en",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(data, dict) or not data.get("display_name"):
+            return None
+        region = (
+            gu.find_admin_region(lat, lon)
+            if hasattr(gu, "find_admin_region")
+            else "Aniqlanmadi"
+        )
+        return {
+            "display_name": data.get("display_name"),
+            "region": region,
+            "lat": lat,
+            "lon": lon,
         }
+    except Exception as exc:
+        logger.warning("Reverse geocode xatosi: %s", exc)
+        return None
+
+
+def _call_ai_expert(
+    user_text: str,
+    image_bytes: bytes | None = None,
+    history: list[dict[str, str]] | None = None,
+) -> str:
+    """
+    geo_utils.ask_gemini_kadastr mavjud bo'lsa uni chaqiradi,
+    aks holda OPENAI_API_KEY orqali to'g'ridan-to'g'ri javob qaytaradi.
+    """
+    if hasattr(gu, "ask_gemini_kadastr"):
+        try:
+            return str(gu.ask_gemini_kadastr(user_text, image_bytes, history))
+        except TypeError:
+            return str(gu.ask_gemini_kadastr(user_text))
+
+    if not OPENAI_API_KEY:
+        return (
+            "AI xizmati uchun kalit sozlanmagan. Render Environment bo‘limiga "
+            "`OPENAI_API_KEY` (yoki `GEMINI_API_KEY`) qo‘shing."
+        )
+
+    import urllib.error
+    import urllib.request
+
+    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
+    messages: list[dict[str, Any]] = [
+        {
+            "role": "system",
+            "content": (
+                "Siz geodeziya, kartografiya, yer kadastri va O‘zbekiston yer "
+                "qonunchiligi bo‘yicha tajribali AI ekspertsiz. Javoblarni aniq, "
+                "tushunarli va o‘zbek tilida bering."
+            ),
+        }
+    ]
+    for msg in (history or [])[-10:]:
+        if msg.get("role") in ("user", "assistant") and msg.get("content"):
+            messages.append({"role": msg["role"], "content": msg["content"]})
+
+    prompt = (user_text or "").strip() or "Assalomu alaykum!"
+    if image_bytes:
+        prompt = f"{prompt}\n[Foydalanuvchi rasm/hujjat yubordi]"
+    messages.append({"role": "user", "content": prompt})
+
+    payload = json.dumps(
+        {"model": model, "temperature": 0.3, "messages": messages}
     ).encode("utf-8")
 
-    req = Request(
+    req = urllib.request.Request(
         "https://api.openai.com/v1/chat/completions",
-        data=body,
+        data=payload,
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {OPENAI_API_KEY}",
         },
     )
-
     try:
-        with urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        choices = data.get("choices") or []
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        choices = body.get("choices") or []
         if choices:
-            content = ((choices[0].get("message") or {}).get("content") or "").strip()
-            if content:
-                return content
+            text = ((choices[0].get("message") or {}).get("content") or "").strip()
+            if text:
+                return text
         return "AI javob qaytarmadi."
-    except HTTPError as exc:
-        err_body = ""
-        try:
-            err_body = exc.read().decode("utf-8", errors="ignore")[:240]
-        except Exception:
-            pass
-        logging.warning("OpenAI HTTPError %s: %s", exc.code, err_body)
-        return f"OpenAI API xatosi (HTTP {exc.code}). API kalit va limitni tekshiring."
-    except (URLError, TimeoutError) as exc:
-        logging.warning("OpenAI tarmoq xatosi: %s", exc)
-        return "OpenAI serveriga ulanishda vaqt tugadi yoki tarmoq xatosi yuz berdi."
+    except urllib.error.HTTPError as exc:
+        return f"OpenAI API xatosi (HTTP {exc.code})."
     except Exception as exc:
-        logging.exception("OpenAI kutilmagan xato: %s", exc)
-        return "AI tahlilini bajarishda kutilmagan xatolik yuz berdi."
+        logger.warning("AI so'rov xatosi: %s", exc)
+        return "AI javobini olishda vaqtinchalik xatolik yuz berdi."
 
 
-def init_db() -> None:
-    db_file = Path(DB_PATH)
-    if db_file.parent and str(db_file.parent) not in ("", "."):
-        db_file.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_file))
+def _merge_pdfs_bytes(pdf_chunks: list[bytes]) -> bytes:
+    """pypdf yordamida bir nechta PDF faylni bitta PDFga birlashtiradi."""
+    from pypdf import PdfMerger, PdfReader, PdfWriter
+
     try:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS user_parcels (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                telegram_user_id INTEGER NOT NULL,
-                username TEXT,
-                object_name TEXT,
-                cadastre_number TEXT,
-                land_category TEXT,
-                region_name TEXT,
-                area_m2 REAL,
-                area_sotix REAL,
-                perimeter_m REAL,
-                era TEXT,
-                geojson_json TEXT,
-                created_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-
-def save_parcel_to_account(
-    telegram_user_id: int,
-    username: str,
-    object_name: str,
-    cadastre_number: str,
-    land_category: str,
-    region_name: str,
-    area_m2: float,
-    area_sotix: float,
-    perimeter_m: float,
-    era: str,
-    geojson_obj: dict,
-) -> int:
-    init_db()
-    conn = sqlite3.connect(DB_PATH)
-    try:
-        cur = conn.execute(
-            """
-            INSERT INTO user_parcels (
-                telegram_user_id, username, object_name, cadastre_number,
-                land_category, region_name, area_m2, area_sotix,
-                perimeter_m, era, geojson_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                telegram_user_id,
-                username or "",
-                object_name,
-                cadastre_number,
-                land_category,
-                region_name,
-                area_m2,
-                area_sotix,
-                perimeter_m,
-                era,
-                json.dumps(geojson_obj, ensure_ascii=False),
-                datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            ),
-        )
-        conn.commit()
-        return int(cur.lastrowid)
-    finally:
-        conn.close()
-
-
-def get_user_parcels(telegram_user_id: int, limit: int = 10) -> list[tuple]:
-    init_db()
-    conn = sqlite3.connect(DB_PATH)
-    try:
-        cur = conn.execute(
-            """
-            SELECT id, object_name, cadastre_number, land_category, region_name, area_sotix, created_at
-            FROM user_parcels
-            WHERE telegram_user_id = ?
-            ORDER BY id DESC
-            LIMIT ?
-            """,
-            (telegram_user_id, limit),
-        )
-        return cur.fetchall()
-    finally:
-        conn.close()
-
-
-def main_keyboard() -> ReplyKeyboardMarkup:
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [KeyboardButton(text="🗺 GeoKadastr Pro", web_app=WebAppInfo(url=MINI_APP_URL))],
-            [KeyboardButton(text="📁 Hisobimdagi uchastkalar")],
-        ],
-        resize_keyboard=True,
-    )
+        writer = PdfWriter()
+        for chunk in pdf_chunks:
+            reader = PdfReader(io.BytesIO(chunk))
+            for page in reader.pages:
+                writer.add_page(page)
+        out = io.BytesIO()
+        writer.write(out)
+        return out.getvalue()
+    except Exception:
+        merger = PdfMerger()
+        for chunk in pdf_chunks:
+            merger.append(io.BytesIO(chunk))
+        out = io.BytesIO()
+        merger.write(out)
+        merger.close()
+        return out.getvalue()
 
 
 @router.message(CommandStart())
-async def cmd_start(message: Message):
+async def cmd_start(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    user_name = html.escape(message.from_user.first_name if message.from_user else "Foydalanuvchi")
     await message.answer(
-        "👋 <b>GeoKadastr Pro</b> botiga xush kelibsiz!\n\n"
-        "• Pastdagi <b>GeoKadastr Pro</b> tugmasi orqali xarita, 2014–2026 arxiv va 8 yer toifasi analitikasini oching.\n"
-        "• Eksport qilingan uchastkalar Telegram hisobingizga (bazaga) avtomatik saqlanadi.\n"
-        f"👨‍💻 <b>Dasturchi:</b> {DEVELOPER_NAME}",
-        reply_markup=main_keyboard(),
+        f"Assalomu alaykum, <b>{user_name}</b>!\n\n"
+        "<b>GeoKadastr Pro</b> botiga xush kelibsiz.\n"
+        "Kerakli bo‘limni pastdagi menyudan tanlang:",
+        reply_markup=main_menu_keyboard(),
     )
 
 
-@router.message(Command("my"))
-@router.message(F.text == "📁 Hisobimdagi uchastkalar")
-async def cmd_my_parcels(message: Message):
-    rows = get_user_parcels(message.from_user.id, limit=10)
-    if not rows:
+@router.message(Command("help"))
+async def cmd_help(message: Message) -> None:
+    await message.answer(
+        "<b>Mavjud bo‘limlar:</b>\n"
+        "• <b>🔍 Manzil → Koordinata</b> — hudud yoki manzil nomidan (masalan: <code>Yakkabog' tumani</code>) lat/lon topish\n"
+        "• <b>📍 Koordinata → Manzil</b> — <code>lat, lon</code> (masalan: <code>38.9400, 66.7100</code>) bo‘yicha hududni aniqlash\n"
+        "• <b>📏 Masofa va Azimut</b> — ikki nuqta orasidagi masofa (m/km) va azimut (0°–360°)\n"
+        "• <b>🤖 AI Kadastr Ekspert</b> — kadastr, geodeziya va yer masalalari bo‘yicha AI savol-javob\n"
+        "• <b>📄 PDF Birlashtirish</b> — bir nechta PDF faylni bitta hujjatga birlashtirish",
+        reply_markup=main_menu_keyboard(),
+    )
+
+
+@router.message(Command("status"))
+async def cmd_status(message: Message) -> None:
+    has_geo_fn = callable(getattr(gu, "geocode_text_address", None))
+    has_ai_fn = callable(getattr(gu, "ask_gemini_kadastr", None))
+    await message.answer(
+        "<b>Bot holati:</b>\n"
+        f"• <code>BOT_TOKEN</code>: {'✅ mavjud' if BOT_TOKEN else '❌ yo‘q'}\n"
+        f"• <code>OPENAI_API_KEY</code>: {'✅ mavjud' if OPENAI_API_KEY else '⚠️ kiritilmagan'}\n"
+        f"• <code>GEMINI_API_KEY</code>: {'✅ mavjud' if GEMINI_API_KEY else '⚠️ kiritilmagan'}\n"
+        f"• <code>geocode_text_address</code>: {'✅ tayyor' if has_geo_fn else '❌ yo‘q'}\n"
+        f"• <code>ask_gemini_kadastr</code>: {'✅ tayyor' if has_ai_fn else '⚠️ fallback'}",
+        reply_markup=main_menu_keyboard(),
+    )
+
+
+@router.callback_query(F.data == "cancel_action")
+async def cb_cancel(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    if callback.message:
+        await callback.message.answer("Amal bekor qilindi.", reply_markup=main_menu_keyboard())
+    await callback.answer()
+
+
+# 1. Manzil -> Koordinata
+@router.message(F.text == "🔍 Manzil → Koordinata")
+async def ask_address_for_coord(message: Message, state: FSMContext) -> None:
+    await state.set_state(BotStates.waiting_address_to_coord)
+    await message.answer(
+        "Hudud yoki manzil nomini yuboring.\n"
+        "Masalan: <code>Yakkabog' tumani</code> yoki <code>Toshkent, Olmazor</code>",
+        reply_markup=cancel_inline_keyboard(),
+    )
+
+
+@router.message(BotStates.waiting_address_to_coord)
+async def handle_address_to_coord(message: Message, state: FSMContext) -> None:
+    query = (message.text or "").strip()
+    if not query:
+        await message.answer("Iltimos, manzil matnini yuboring.")
+        return
+
+    if not callable(getattr(gu, "geocode_text_address", None)):
+        await state.clear()
         await message.answer(
-            "📭 Sizning Telegram hisobingizda hali saqlangan uchastkalar yo‘q.",
-            reply_markup=main_keyboard(),
+            "<code>geo_utils.py</code> ichida <code>geocode_text_address</code> funksiyasi topilmadi.",
+            reply_markup=main_menu_keyboard(),
         )
         return
 
-    blocks = ["📁 <b>Hisobingizdagi so‘nggi uchastkalar:</b>\n"]
-    for idx, (pid, name, cad, cat, region, sotix, dt) in enumerate(rows, start=1):
-        blocks.append(
-            f"{idx}. <b>{name}</b> (#{pid}) — <b>{sotix} sotix</b>\n"
-            f"   📍 {region} | 🏷 {cat}\n"
-            f"   🔖 Kadastr: <code>{cad or '—'}</code> · 🕒 {dt}"
+    loop = asyncio.get_running_loop()
+    result = await loop.run_in_executor(None, gu.geocode_text_address, query)
+    await state.clear()
+
+    if not result:
+        await message.answer(
+            f"«<b>{html.escape(query)}</b>» bo‘yicha koordinatalar topilmadi. Boshqa nom bilan urinib ko‘ring.",
+            reply_markup=main_menu_keyboard(),
         )
-    await message.answer("\n\n".join(blocks), reply_markup=main_keyboard())
+        return
+
+    lat = float(result["lat"])
+    lon = float(result["lon"])
+    disp = html.escape(str(result.get("display_name") or query))
+    region = html.escape(str(result.get("region") or "Aniqlanmadi"))
+
+    await message.answer(
+        "<b>📍 Koordinatalar aniqlandi:</b>\n"
+        f"• So‘rov: <b>{html.escape(query)}</b>\n"
+        f"• Hudud: <b>{region}</b>\n"
+        f"• Kenglik (Lat): <code>{lat:.6f}</code>\n"
+        f"• Uzunlik (Lon): <code>{lon:.6f}</code>\n"
+        f"• Manzil: {disp}\n"
+        f"• Xarita: https://www.openstreetmap.org/?mlat={lat:.6f}&mlon={lon:.6f}#map=13/{lat:.6f}/{lon:.6f}",
+        reply_markup=main_menu_keyboard(),
+    )
 
 
-@router.message(F.web_app_data)
-async def handle_web_app_data(message: Message):
+# 2. Koordinata -> Manzil
+@router.message(F.text == "📍 Koordinata → Manzil")
+async def ask_coord_for_address(message: Message, state: FSMContext) -> None:
+    await state.set_state(BotStates.waiting_coord_to_address)
+    await message.answer(
+        "Koordinatalarni <code>lat, lon</code> ko‘rinishida yuboring.\n"
+        "Masalan: <code>38.9400, 66.7100</code>",
+        reply_markup=cancel_inline_keyboard(),
+    )
+
+
+@router.message(BotStates.waiting_coord_to_address)
+async def handle_coord_to_address(message: Message, state: FSMContext) -> None:
+    raw = (message.text or "").strip()
+    coords = gu.parse_coordinates(raw) if callable(getattr(gu, "parse_coordinates", None)) else []
+    if not coords:
+        await message.answer("Noto‘g‘ri format. Masalan: <code>38.9400, 66.7100</code>")
+        return
+
+    lat, lon = coords[0]
+    loop = asyncio.get_running_loop()
+    info = await loop.run_in_executor(None, _reverse_geocode_nominatim, lat, lon)
+    await state.clear()
+
+    if not info:
+        region = (
+            gu.find_admin_region(lat, lon)
+            if callable(getattr(gu, "find_admin_region", None))
+            else "Aniqlanmadi"
+        )
+        await message.answer(
+            f"Koordinata: <code>{lat:.6f}, {lon:.6f}</code>\n"
+            f"Hudud: <b>{html.escape(str(region))}</b>\n"
+            "Tashqi manzil xizmatidan javob olinmadi.",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
+    await message.answer(
+        "<b>🗺 Manzil ma'lumoti:</b>\n"
+        f"• Koordinata: <code>{lat:.6f}, {lon:.6f}</code>\n"
+        f"• Hudud: <b>{html.escape(str(info.get('region') or 'Aniqlanmadi'))}</b>\n"
+        f"• Manzil: {html.escape(str(info.get('display_name') or ''))}",
+        reply_markup=main_menu_keyboard(),
+    )
+
+
+# 3. Masofa va Azimut
+@router.message(F.text == "📏 Masofa va Azimut")
+async def ask_distance_points(message: Message, state: FSMContext) -> None:
+    await state.set_state(BotStates.waiting_distance_points)
+    await message.answer(
+        "Ikki nuqta koordinatasini yuboring (4 ta son: <code>lat1, lon1, lat2, lon2</code>).\n"
+        "Masalan: <code>41.3111, 69.2797, 38.9400, 66.7100</code>",
+        reply_markup=cancel_inline_keyboard(),
+    )
+
+
+@router.message(BotStates.waiting_distance_points)
+async def handle_distance_points(message: Message, state: FSMContext) -> None:
+    nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", message.text or "")]
+    if len(nums) < 4:
+        await message.answer(
+            "Kamida 4 ta koordinata soni kiriting: <code>lat1, lon1, lat2, lon2</code>"
+        )
+        return
+
+    lat1, lon1, lat2, lon2 = nums[0], nums[1], nums[2], nums[3]
+    dist_m = gu.haversine_distance_m(lat1, lon1, lat2, lon2)
+    bearing = gu.calculate_bearing_deg(lat1, lon1, lat2, lon2)
+    await state.clear()
+
+    await message.answer(
+        "<b>📏 Hisob-kitob natijasi:</b>\n"
+        f"• 1-nuqta: <code>{lat1:.6f}, {lon1:.6f}</code>\n"
+        f"• 2-nuqta: <code>{lat2:.6f}, {lon2:.6f}</code>\n"
+        f"• Masofa: <b>{dist_m:,.2f} m</b> ({dist_m / 1000.0:,.3f} km)\n"
+        f"• Azimut: <b>{bearing:.2f}°</b>",
+        reply_markup=main_menu_keyboard(),
+    )
+
+
+# 4. AI Kadastr Ekspert
+@router.message(F.text == "🤖 AI Kadastr Ekspert")
+async def ask_ai_question(message: Message, state: FSMContext) -> None:
+    await state.set_state(BotStates.waiting_ai_question)
+    await message.answer(
+        "Kadastr, geodeziya, yer toifalari yoki RTK/GIS bo‘yicha savolingizni yozing:",
+        reply_markup=cancel_inline_keyboard(),
+    )
+
+
+@router.message(BotStates.waiting_ai_question)
+async def handle_ai_question(message: Message, state: FSMContext) -> None:
+    user_text = (message.text or message.caption or "").strip()
+    image_bytes: bytes | None = None
+
+    if message.photo:
+        photo = message.photo[-1]
+        buf = io.BytesIO()
+        await message.bot.download(photo, destination=buf)
+        image_bytes = buf.getvalue()
+
+    if not user_text and not image_bytes:
+        await message.answer("Iltimos, matn yoki rasm yuboring.")
+        return
+
+    wait_msg = await message.answer("🧠 AI javob tayyorlamoqda...")
+    uid = message.from_user.id if message.from_user else 0
+    history = _get_history(uid)
+
+    loop = asyncio.get_running_loop()
+    answer_text = await loop.run_in_executor(
+        None, _call_ai_expert, user_text, image_bytes, history
+    )
+
+    _append_history(uid, "user", user_text or "[rasm]")
+    _append_history(uid, "assistant", answer_text)
+    await state.clear()
+
     try:
-        payload = json.loads(message.web_app_data.data)
+        await wait_msg.delete()
     except Exception:
-        await message.answer("⚠️ Mini App ma’lumotini o‘qishda xatolik yuz berdi.", reply_markup=main_keyboard())
+        pass
+
+    safe_text = html.escape(answer_text)
+    for chunk_start in range(0, len(safe_text), 3900):
+        chunk = safe_text[chunk_start : chunk_start + 3900]
+        await message.answer(chunk, reply_markup=main_menu_keyboard())
+
+
+# 5. PDF Birlashtirish
+@router.message(F.text == "📄 PDF Birlashtirish")
+async def ask_pdf_files(message: Message, state: FSMContext) -> None:
+    await state.set_state(BotStates.waiting_pdf_merge)
+    await state.update_data(pdfs=[])
+    await message.answer(
+        "Birlashtirmoqchi bo‘lgan <b>PDF</b> fayllarni ketma-ket yuboring (kamida 2 ta).\n"
+        "Tugagach <code>/merge</code> deb yuboring yoki «❌ Bekor qilish» ni bosing.",
+        reply_markup=cancel_inline_keyboard(),
+    )
+
+
+@router.message(BotStates.waiting_pdf_merge, F.document)
+async def collect_pdf_file(message: Message, state: FSMContext) -> None:
+    doc = message.document
+    if not doc or not (doc.file_name or "").lower().endswith(".pdf"):
+        await message.answer("Faqat <b>.pdf</b> formatdagi fayl yuboring.")
         return
 
-    action = payload.get("action")
-    dev = payload.get("developer") or DEVELOPER_NAME
+    buf = io.BytesIO()
+    await message.bot.download(doc, destination=buf)
+    data = await state.get_data()
+    pdfs: list[dict[str, Any]] = list(data.get("pdfs") or [])
+    pdfs.append({"name": doc.file_name, "bytes": buf.getvalue()})
+    await state.update_data(pdfs=pdfs)
 
-    if action == "export_vector":
-        requested_fmt = (payload.get("format") or "geojson").lower()
-        obj_name = (payload.get("object_name") or "GeoKadastr_Pro_Uchastka").strip()
-        safe_name = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in obj_name) or "uchastka"
-        cad_num = (payload.get("cadastre_number") or "").strip()
-        land_cat = payload.get("land_category") or "Ko‘rsatilmagan"
-        era = payload.get("era") or "2026 · Joriy"
-        metrics = payload.get("metrics") or {}
-        geojson_obj = payload.get("geojson") or {}
+    await message.answer(
+        f"✅ <b>{html.escape(doc.file_name or 'fayl.pdf')}</b> qabul qilindi "
+        f"(jami: <b>{len(pdfs)}</b> ta PDF).\n"
+        "Yana PDF yuboring yoki birlashtirish uchun <code>/merge</code> yuboring."
+    )
 
-        region_name = detect_region_for_geojson(geojson_obj) if geojson_obj else "Aniqlanmadi"
-        area_m2 = float(metrics.get("area_m2") or 0.0)
-        area_sotix = float(metrics.get("area_sotix") or (area_m2 / 100.0))
-        perimeter_m = float(metrics.get("perimeter_m") or 0.0)
 
-        record_id = save_parcel_to_account(
-            telegram_user_id=message.from_user.id,
-            username=message.from_user.username or "",
-            object_name=obj_name,
-            cadastre_number=cad_num,
-            land_category=land_cat,
-            region_name=region_name,
-            area_m2=area_m2,
-            area_sotix=area_sotix,
-            perimeter_m=perimeter_m,
-            era=era,
-            geojson_obj=geojson_obj,
-        )
+@router.message(BotStates.waiting_pdf_merge, Command("merge"))
+async def run_pdf_merge(message: Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    pdfs: list[dict[str, Any]] = list(data.get("pdfs") or [])
+    if len(pdfs) < 2:
+        await message.answer("Kamida <b>2 ta</b> PDF fayl yuborishingiz kerak.")
+        return
 
-        format_note = ""
-        if requested_fmt == "shp":
-            format_note = "\nℹ️ <i>Eslatma: SHP o‘rniga QGIS/ArcGIS’da ochiladigan GeoJSON fayl yuborildi.</i>"
+    await state.clear()
+    loop = asyncio.get_running_loop()
+    merged_bytes = await loop.run_in_executor(
+        None, _merge_pdfs_bytes, [item["bytes"] for item in pdfs]
+    )
 
+    out_file = BufferedInputFile(merged_bytes, filename="birlashgan_hujjat.pdf")
+    await message.answer_document(
+        document=out_file,
+        caption=f"✅ {len(pdfs)} ta PDF fayl muvaffaqiyatli birlashtirildi.",
+        reply_markup=main_menu_keyboard(),
+    )
+
+
+# 6. Ma'lumot / VIP
+@router.message(F.text == "ℹ️ Ma'lumot / VIP")
+async def show_info_vip(message: Message) -> None:
+    card_line = f"• Karta: <code>{html.escape(CARD_NUMBER)}</code>\n" if CARD_NUMBER else ""
+    await message.answer(
+        "<b>GeoKadastr Pro — Ma'lumot</b>\n"
+        "• Loyiha: Geodeziya, kartografiya va kadastr yordamchisi\n"
+        f"• Asosiy VIP tarif: <b>{html.escape(BASE_VIP_PRICE)}</b>\n"
+        f"{card_line}"
+        "• Admin bilan bog‘lanish: <code>/help</code>",
+        reply_markup=main_menu_keyboard(),
+    )
+
+
+# WebApp'dan yuborilgan ma'lumotlarni qabul qilish
+@router.message(F.web_app_data)
+async def handle_webapp_data(message: Message) -> None:
+    raw = message.web_app_data.data if message.web_app_data else ""
+    try:
+        parsed = json.loads(raw)
+        pretty = html.escape(json.dumps(parsed, ensure_ascii=False, indent=2))
         await message.answer(
-            f"✅ <b>Hisobingizga qo‘shildi (#{record_id})</b>\n"
-            f"📌 <b>Obyekt:</b> {obj_name}\n"
-            f"📍 <b>Hudud:</b> {region_name}\n"
-            f"🏷 <b>Yer toifasi:</b> {land_cat}\n"
-            f"🔖 <b>Kadastr №:</b> {cad_num or 'Ko‘rsatilmagan'}\n"
-            f"📐 <b>Maydon:</b> {area_m2} m² ({area_sotix} sotix)\n"
-            f"📏 <b>Perimetr:</b> {perimeter_m} m\n"
-            f"🕒 <b>Davr:</b> {era}{format_note}\n"
-            f"👨‍💻 <b>Dasturchi:</b> {dev}",
-            reply_markup=main_keyboard(),
+            f"<b>📡 Mini App ma'lumoti qabul qilindi:</b>\n<pre>{pretty[:3500]}</pre>",
+            reply_markup=main_menu_keyboard(),
         )
-
-        if geojson_obj:
-            ext = "kml" if requested_fmt == "kml" else "geojson"
-            with tempfile.NamedTemporaryFile(
-                mode="w", suffix=f".{ext}", prefix=f"{safe_name}_", delete=False, encoding="utf-8"
-            ) as tmp:
-                if ext == "geojson":
-                    json.dump(geojson_obj, tmp, ensure_ascii=False, indent=2)
-                else:
-                    coords = geojson_obj["features"][0]["geometry"]["coordinates"][0]
-                    coords_str = " ".join(f"{c[0]},{c[1]},0" for c in coords)
-                    tmp.write(
-                        '<?xml version="1.0" encoding="UTF-8"?>'
-                        '<kml xmlns="http://www.opengis.net/kml/2.2"><Document><Placemark>'
-                        f"<name>{obj_name}</name>"
-                        f"<description>Muallif: {dev} | Hudud: {region_name} | Yer toifasi: {land_cat}</description>"
-                        "<Polygon><outerBoundaryIs><LinearRing><coordinates>"
-                        f"{coords_str}"
-                        "</coordinates></LinearRing></outerBoundaryIs></Polygon>"
-                        "</Placemark></Document></kml>"
-                    )
-                tmp_path = tmp.name
-
-            try:
-                await message.answer_document(
-                    FSInputFile(tmp_path),
-                    caption=f"📄 {safe_name}.{ext} · #{record_id}",
-                )
-            finally:
-                if os.path.exists(tmp_path):
-                    os.remove(tmp_path)
-
-    elif action == "cadastre_lookup":
-        cad_num = (payload.get("cadastre_number") or "").strip()
-        parts = cad_num.split(":") if cad_num else []
-        structure_info = (
-            f"Kadastr raqami qismlari: <b>{len(parts)} ta blok</b> (<code>{cad_num}</code>)."
-            if parts else "Kadastr raqami kiritilmagan."
-        )
+    except Exception:
         await message.answer(
-            f"🔍 <b>Kadastr ma’lumotnoma</b>\n"
-            f"• {structure_info}\n"
-            f"• Uchastka chegarasini xaritada chizib, yer toifasi va maydon bilan hisobga saqlashingiz mumkin.\n"
-            f"👨‍💻 <b>Dasturchi:</b> {dev}",
-            reply_markup=main_keyboard(),
-        )
-
-    elif action == "ai_gis_assistant":
-        q = payload.get("question") or "Umumiy kadastr va yer toifasi tahlili"
-        land_cat = payload.get("land_category") or "Ko‘rsatilmagan"
-        era = payload.get("era") or "2026 · Joriy"
-        pts = payload.get("points") or []
-        centroid = payload.get("centroid")
-
-        wait_msg = await message.answer("⏳ <b>OpenAI GIS tahlil tayyorlanmoqda...</b>")
-        ai_reply = await asyncio.to_thread(
-            ask_openai_gis, q, land_cat, era, centroid, pts
-        )
-        await wait_msg.edit_text(
-            "🤖 <b>AI GIS Assistant (OpenAI)</b>\n"
-            f"• <b>Savol:</b> {q}\n"
-            f"• <b>Yer toifasi:</b> {land_cat}\n"
-            f"• <b>Davr:</b> {era} · <b>Nuqtalar:</b> {len(pts)}\n\n"
-            f"{ai_reply}\n\n"
-            f"👨‍💻 <b>Dasturchi:</b> {dev}",
+            f"<b>📡 Mini App ma'lumoti:</b>\n<code>{html.escape(raw[:3500])}</code>",
+            reply_markup=main_menu_keyboard(),
         )
 
 
 async def main() -> None:
     if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN muhit o‘zgaruvchisi (Environment Variable) kiritilmagan!")
+        raise RuntimeError(
+            "BOT_TOKEN muhit o‘zgaruvchisi (Environment Variable) kiritilmagan!"
+        )
 
-    init_db()
-    _load_admin_boundaries()
-    bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-    dp = Dispatcher()
+    # Agar Render'da avvalgi faylda token hardcoded yozilgan bo'lsa,
+    # shu yerda ortiqcha tekshiruv yo'q — faqat BOT_TOKEN ishlatiladi.
+    with tempfile.TemporaryDirectory():
+        pass
+
+    bot = Bot(
+        token=BOT_TOKEN,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+    )
+    dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(router)
+
+    logger.info("GeoKadastr Pro bot polling ishga tushmoqda...")
     await dp.start_polling(bot)
 
 
