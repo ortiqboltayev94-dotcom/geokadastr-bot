@@ -21,11 +21,29 @@ from aiogram.types import (
 
 logging.basicConfig(level=logging.INFO)
 
+BASE_DIR = Path(__file__).resolve().parent
 DEVELOPER_NAME = "Ortiq Boltayev (GIS_OLAMI)"
 BOT_TOKEN = os.getenv("9290322468:AAErFsd1UmnkBxBCYLQgYfZfBIzQ2Q47CFI", "").strip()
 MINI_APP_URL = os.getenv("MINI_APP_URL", "https://geokadastr-miniapp.vercel.app/").strip()
-DB_PATH = os.getenv("BOT_DB_PATH", "geokadastr_bot.db").strip()
-BOUNDARIES_PATH = Path(os.getenv("UZ_BOUNDARIES_PATH", "uz_admin_boundaries.geojson"))
+DB_PATH = os.getenv("BOT_DB_PATH", str(BASE_DIR / "geokadastr_bot.db")).strip()
+
+
+def _resolve_boundaries_path() -> Path:
+    env_path = os.getenv("UZ_BOUNDARIES_PATH", "").strip()
+    if env_path:
+        p = Path(env_path)
+        return p if p.is_absolute() else (BASE_DIR / p)
+    for candidate in (
+        BASE_DIR / "data" / "uz_admin_boundaries.geojson",
+        Path("data/uz_admin_boundaries.geojson"),
+        BASE_DIR / "uz_admin_boundaries.geojson",
+    ):
+        if candidate.exists():
+            return candidate
+    return BASE_DIR / "data" / "uz_admin_boundaries.geojson"
+
+
+BOUNDARIES_PATH = _resolve_boundaries_path()
 
 router = Router()
 
@@ -40,7 +58,7 @@ def _point_in_ring(lon: float, lat: float, ring: list) -> bool:
     for i in range(n):
         x1, y1 = float(ring[i][0]), float(ring[i][1])
         x2, y2 = float(ring[(i + 1) % n][0]), float(ring[(i + 1) % n][1])
-        if ((y1 > lat) != (y2 > lat)):
+        if (y1 > lat) != (y2 > lat):
             x_intersect = x1 + (lat - y1) * (x2 - x1) / ((y2 - y1) or 1e-12)
             if lon < x_intersect:
                 inside = not inside
@@ -62,13 +80,16 @@ def _load_admin_boundaries() -> list[dict]:
     global _ADMIN_FEATURES
     if _ADMIN_FEATURES:
         return _ADMIN_FEATURES
-    if not BOUNDARIES_PATH.exists():
+    path = _resolve_boundaries_path()
+    if not path.exists():
+        logging.warning("Chegaralar fayli topilmadi: %s", path)
         return []
     try:
-        data = json.loads(BOUNDARIES_PATH.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
         feats = data.get("features") if isinstance(data, dict) else []
         if isinstance(feats, list):
             _ADMIN_FEATURES = feats
+            logging.info("Chegaralar yuklandi: %d ta obyekt (%s)", len(_ADMIN_FEATURES), path)
     except Exception as exc:
         logging.warning("uz_admin_boundaries.geojson o‘qilmadi: %s", exc)
         _ADMIN_FEATURES = []
@@ -96,13 +117,15 @@ def detect_region_for_geojson(geojson_obj: dict) -> str:
         lon_c = sum(lons) / len(lons)
         lat_c = sum(lats) / len(lats)
 
+        matches: list[str] = []
         for feat in _load_admin_boundaries():
             f_geom = feat.get("geometry") or {}
             f_type = f_geom.get("type")
             f_coords = f_geom.get("coordinates") or []
             props = feat.get("properties") or {}
             label = (
-                props.get("name_uz")
+                props.get("name:uz")
+                or props.get("name_uz")
                 or props.get("ADM1_EN")
                 or props.get("shapeName")
                 or props.get("name")
@@ -112,8 +135,11 @@ def detect_region_for_geojson(geojson_obj: dict) -> str:
                 matched = _point_in_polygon_coords(lon_c, lat_c, f_coords)
             elif f_type == "MultiPolygon":
                 matched = any(_point_in_polygon_coords(lon_c, lat_c, p) for p in f_coords)
-            if matched and label:
-                return str(label)
+            if matched and label and str(label) not in matches:
+                matches.append(str(label))
+
+        if matches:
+            return " · ".join(matches[:2])
 
         if 38.0 <= lat_c <= 40.2 and 65.0 <= lon_c <= 68.0:
             return "Qashqadaryo viloyati"
@@ -385,11 +411,11 @@ async def handle_web_app_data(message: Message):
 
 async def main() -> None:
     if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN muhit o‘zgaruvchisi (Environment Variable) kiritilmagan!")
+        raise RuntimeError("9290322468:AAErFsd1UmnkBxBCYLQgYfZfBIzQ2Q47CFI muhit o‘zgaruvchisi (Environment Variable) kiritilmagan!")
 
     init_db()
     _load_admin_boundaries()
-    bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    bot = Bot(token=9290322468:AAErFsd1UmnkBxBCYLQgYfZfBIzQ2Q47CFI, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
     dp.include_router(router)
     await dp.start_polling(bot)
