@@ -52,6 +52,7 @@ BOT_TOKEN: str = (
 ).strip()
 OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "").strip()
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 MINI_APP_URL: str = os.getenv(
     "MINI_APP_URL",
     "https://geokadastr-miniapp.vercel.app",
@@ -233,6 +234,81 @@ def _reverse_geocode_nominatim(lat: float, lon: float) -> dict[str, Any] | None:
         return None
 
 
+def _call_gemini_api(
+    user_text: str,
+    image_bytes: bytes | None = None,
+    history: list[dict[str, str]] | None = None,
+) -> str | None:
+    if not GEMINI_API_KEY:
+        return None
+
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    system_prompt = (
+        "Siz geodeziya, kartografiya, yer kadastri va O'zbekiston yer "
+        "qonunchiligi bo'yicha tajribali AI ekspertsiz. Javoblarni aniq, "
+        "tushunarli va o'zbek tilida bering."
+    )
+    contents: list[dict[str, Any]] = []
+    for msg in (history or [])[-10:]:
+        role = msg.get("role")
+        content = (msg.get("content") or "").strip()
+        if role in ("user", "assistant") and content:
+            gem_role = "model" if role == "assistant" else "user"
+            contents.append({"role": gem_role, "parts": [{"text": content}]})
+
+    parts: list[dict[str, Any]] = [{"text": (user_text or "").strip() or "Assalomu alaykum!"}]
+    if image_bytes:
+        import base64
+
+        parts.append(
+            {
+                "inline_data": {
+                    "mime_type": "image/jpeg",
+                    "data": base64.b64encode(image_bytes).decode("ascii"),
+                }
+            }
+        )
+    contents.append({"role": "user", "parts": parts})
+
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{urllib.parse.quote(GEMINI_MODEL)}:generateContent"
+        f"?key={urllib.parse.quote(GEMINI_API_KEY)}"
+    )
+    payload = json.dumps(
+        {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": contents,
+            "generationConfig": {"temperature": 0.3},
+        }
+    ).encode("utf-8")
+
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        candidates = body.get("candidates") or []
+        if candidates:
+            c_parts = ((candidates[0].get("content") or {}).get("parts") or [])
+            texts = [str(p.get("text") or "").strip() for p in c_parts if p.get("text")]
+            if texts:
+                return "\n".join(texts)
+        return None
+    except urllib.error.HTTPError as exc:
+        logger.warning("Gemini API HTTP xatosi: %s", exc.code)
+        return None
+    except Exception as exc:
+        logger.warning("Gemini API so'rov xatosi: %s", exc)
+        return None
+
+
 def _call_ai_expert(
     user_text: str,
     image_bytes: bytes | None = None,
@@ -240,65 +316,73 @@ def _call_ai_expert(
 ) -> str:
     if callable(getattr(gu, "ask_gemini_kadastr", None)):
         try:
-            return str(gu.ask_gemini_kadastr(user_text, image_bytes, history))
+            res = gu.ask_gemini_kadastr(user_text, image_bytes, history)
         except TypeError:
-            return str(gu.ask_gemini_kadastr(user_text))
+            res = gu.ask_gemini_kadastr(user_text)
+        if res and "HTTP 429" not in str(res) and "xatosi" not in str(res).lower():
+            return str(res)
 
-    if not OPENAI_API_KEY:
-        return (
-            "AI xizmati uchun kalit sozlanmagan. Render Environment bo'limiga "
-            "`OPENAI_API_KEY` (yoki `GEMINI_API_KEY`) qo'shing."
+    openai_err: str | None = None
+    if OPENAI_API_KEY:
+        import urllib.error
+        import urllib.request
+
+        model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
+        messages: list[dict[str, Any]] = [
+            {
+                "role": "system",
+                "content": (
+                    "Siz geodeziya, kartografiya, yer kadastri va O'zbekiston yer "
+                    "qonunchiligi bo'yicha tajribali AI ekspertsiz. Javoblarni aniq, "
+                    "tushunarli va o'zbek tilida bering."
+                ),
+            }
+        ]
+        for msg in (history or [])[-10:]:
+            if msg.get("role") in ("user", "assistant") and msg.get("content"):
+                messages.append({"role": msg["role"], "content": msg["content"]})
+
+        prompt = (user_text or "").strip() or "Assalomu alaykum!"
+        if image_bytes:
+            prompt = f"{prompt}\n[Foydalanuvchi rasm yubordi]"
+        messages.append({"role": "user", "content": prompt})
+
+        payload = json.dumps(
+            {"model": model, "temperature": 0.3, "messages": messages}
+        ).encode("utf-8")
+
+        req = urllib.request.Request(
+            "https://api.openai.com/v1/chat/completions",
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {OPENAI_API_KEY}",
+            },
         )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            choices = body.get("choices") or []
+            if choices:
+                text = ((choices[0].get("message") or {}).get("content") or "").strip()
+                if text:
+                    return text
+        except urllib.error.HTTPError as exc:
+            openai_err = f"OpenAI API xatosi (HTTP {exc.code})."
+        except Exception as exc:
+            logger.warning("OpenAI so'rov xatosi: %s", exc)
+            openai_err = "OpenAI javobini olishda vaqtinchalik xatolik yuz berdi."
 
-    import urllib.error
-    import urllib.request
+    gemini_ans = _call_gemini_api(user_text, image_bytes=image_bytes, history=history)
+    if gemini_ans:
+        return gemini_ans
 
-    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
-    messages: list[dict[str, Any]] = [
-        {
-            "role": "system",
-            "content": (
-                "Siz geodeziya, kartografiya, yer kadastri va O'zbekiston yer "
-                "qonunchiligi bo'yicha tajribali AI ekspertsiz. Javoblarni aniq, "
-                "tushunarli va o'zbek tilida bering."
-            ),
-        }
-    ]
-    for msg in (history or [])[-10:]:
-        if msg.get("role") in ("user", "assistant") and msg.get("content"):
-            messages.append({"role": msg["role"], "content": msg["content"]})
-
-    prompt = (user_text or "").strip() or "Assalomu alaykum!"
-    if image_bytes:
-        prompt = f"{prompt}\n[Foydalanuvchi rasm yubordi]"
-    messages.append({"role": "user", "content": prompt})
-
-    payload = json.dumps(
-        {"model": model, "temperature": 0.3, "messages": messages}
-    ).encode("utf-8")
-
-    req = urllib.request.Request(
-        "https://api.openai.com/v1/chat/completions",
-        data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {OPENAI_API_KEY}",
-        },
+    if openai_err:
+        return f"{openai_err} Gemini zaxira javobi ham olinmadi."
+    return (
+        "AI xizmati uchun kalit sozlanmagan. Render Environment bo'limiga "
+        "`GEMINI_API_KEY` yoki `OPENAI_API_KEY` qo'shing."
     )
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-        choices = body.get("choices") or []
-        if choices:
-            text = ((choices[0].get("message") or {}).get("content") or "").strip()
-            if text:
-                return text
-        return "AI javob qaytarmadi."
-    except urllib.error.HTTPError as exc:
-        return f"OpenAI API xatosi (HTTP {exc.code})."
-    except Exception as exc:
-        logger.warning("AI so'rov xatosi: %s", exc)
-        return "AI javobini olishda vaqtinchalik xatolik yuz berdi."
 
 
 def _merge_pdfs_bytes(pdf_chunks: list[bytes]) -> bytes:
@@ -415,8 +499,8 @@ async def cmd_status(message: Message) -> None:
         "<b>Bot holati:</b>\n"
         f"• <code>BOT_TOKEN</code>: {'✅ mavjud' if BOT_TOKEN else '❌ yo‘q'}\n"
         f"• <code>ADMIN_ID</code>: {'✅ ' + str(ADMIN_ID) if ADMIN_ID else '⚠️ kiritilmagan'}\n"
-        f"• <code>OPENAI_API_KEY</code>: {'✅ mavjud' if OPENAI_API_KEY else '⚠️ kiritilmagan'}\n"
         f"• <code>GEMINI_API_KEY</code>: {'✅ mavjud' if GEMINI_API_KEY else '⚠️ kiritilmagan'}\n"
+        f"• <code>OPENAI_API_KEY</code>: {'✅ mavjud' if OPENAI_API_KEY else '⚠️ kiritilmagan'}\n"
         f"• <code>MINI_APP_URL</code>: <code>{html.escape(MINI_APP_URL)}</code>\n"
         f"• <code>geocode_text_address</code>: {'✅ tayyor' if has_geo_fn else '❌ yo‘q'}\n"
         f"• <code>ask_gemini_kadastr</code>: {'✅ tayyor' if has_ai_fn else '⚠️ fallback'}",
