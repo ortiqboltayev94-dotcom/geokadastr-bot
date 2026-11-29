@@ -6,6 +6,8 @@ import sqlite3
 import tempfile
 from datetime import datetime
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
@@ -24,6 +26,8 @@ logging.basicConfig(level=logging.INFO)
 BASE_DIR = Path(__file__).resolve().parent
 DEVELOPER_NAME = "Ortiq Boltayev (GIS_OLAMI)"
 BOT_TOKEN = os.getenv("9290322468:AAErFsd1UmnkBxBCYLQgYfZfBIzQ2Q47CFI", "").strip()
+OPENAI_API_KEY = os.getenv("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", "").strip()
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
 MINI_APP_URL = os.getenv("MINI_APP_URL", "https://geokadastr-miniapp.vercel.app/").strip()
 DB_PATH = os.getenv("BOT_DB_PATH", str(BASE_DIR / "geokadastr_bot.db")).strip()
 
@@ -148,6 +152,80 @@ def detect_region_for_geojson(geojson_obj: dict) -> str:
         return f"Markaz: {lat_c:.5f}, {lon_c:.5f}"
     except Exception:
         return "Hudud aniqlanmadi"
+
+
+def ask_openai_gis(
+    question: str,
+    land_category: str,
+    era: str,
+    centroid: dict | None,
+    points: list,
+) -> str:
+    if not OPENAI_API_KEY:
+        return (
+            "OPENAI_API_KEY sozlanmagan. Render Environment bo‘limiga OPENAI_API_KEY "
+            "qo‘shilsa, AI kadastr va yer fondi tahlili avtomatik ishlaydi."
+        )
+
+    context_text = (
+        f"Savol: {question}\n"
+        f"Yer toifasi: {land_category}\n"
+        f"Sun'iy yo'ldosh davri: {era}\n"
+        f"Nuqtalar soni: {len(points)}\n"
+        f"Markaz koordinatasi: {centroid}\n"
+        f"Ma'lumotnoma: O'zbekiston yer fondi jami 44 892,1 ming ga (8 toifa), "
+        f"sug'oriladigan yerlar ~9,8% (~4,4 mln ga), UZKAD raqamlashtirish ~95% (42,6 mln ga)."
+    )
+
+    body = json.dumps(
+        {
+            "model": OPENAI_MODEL,
+            "temperature": 0.3,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "Siz GeoKadastr Pro tizimining geodeziya, kartografiya va yer kadastri bo‘yicha "
+                        "AI yordamchisisiz. Javobni qisqa, aniq, amaliy va o‘zbek tilida bering."
+                    ),
+                },
+                {"role": "user", "content": context_text},
+            ],
+        }
+    ).encode("utf-8")
+
+    req = Request(
+        "https://api.openai.com/v1/chat/completions",
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {OPENAI_API_KEY}",
+        },
+    )
+
+    try:
+        with urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        choices = data.get("choices") or []
+        if choices:
+            content = ((choices[0].get("message") or {}).get("content") or "").strip()
+            if content:
+                return content
+        return "AI javob qaytarmadi."
+    except HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="ignore")[:240]
+        except Exception:
+            pass
+        logging.warning("OpenAI HTTPError %s: %s", exc.code, err_body)
+        return f"OpenAI API xatosi (HTTP {exc.code}). API kalit va limitni tekshiring."
+    except (URLError, TimeoutError) as exc:
+        logging.warning("OpenAI tarmoq xatosi: %s", exc)
+        return "OpenAI serveriga ulanishda vaqt tugadi yoki tarmoq xatosi yuz berdi."
+    except Exception as exc:
+        logging.exception("OpenAI kutilmagan xato: %s", exc)
+        return "AI tahlilini bajarishda kutilmagan xatolik yuz berdi."
 
 
 def init_db() -> None:
@@ -394,28 +472,29 @@ async def handle_web_app_data(message: Message):
         land_cat = payload.get("land_category") or "Ko‘rsatilmagan"
         era = payload.get("era") or "2026 · Joriy"
         pts = payload.get("points") or []
-        advice = (
-            "Poligon nuqtalari kamida 3 ta bo‘lsa, maydon, perimetr, burchaklar va 2014–2026 sun’iy yo‘ldosh "
-            "farqini solishtirib, topologik tekshiruv o‘tkazish tavsiya etiladi."
+        centroid = payload.get("centroid")
+
+        wait_msg = await message.answer("⏳ <b>OpenAI GIS tahlil tayyorlanmoqda...</b>")
+        ai_reply = await asyncio.to_thread(
+            ask_openai_gis, q, land_cat, era, centroid, pts
         )
-        await message.answer(
-            "🤖 <b>AI GIS Assistant xulosasi</b>\n"
+        await wait_msg.edit_text(
+            "🤖 <b>AI GIS Assistant (OpenAI)</b>\n"
             f"• <b>Savol:</b> {q}\n"
             f"• <b>Yer toifasi:</b> {land_cat}\n"
-            f"• <b>Davr:</b> {era} · <b>Nuqtalar:</b> {len(pts)}\n"
-            f"• <b>Tavsiya:</b> {advice}\n"
+            f"• <b>Davr:</b> {era} · <b>Nuqtalar:</b> {len(pts)}\n\n"
+            f"{ai_reply}\n\n"
             f"👨‍💻 <b>Dasturchi:</b> {dev}",
-            reply_markup=main_keyboard(),
         )
 
 
 async def main() -> None:
     if not BOT_TOKEN:
-        raise RuntimeError("9290322468:AAErFsd1UmnkBxBCYLQgYfZfBIzQ2Q47CFI muhit o‘zgaruvchisi (Environment Variable) kiritilmagan!")
+        raise RuntimeError("BOT_TOKEN muhit o‘zgaruvchisi (Environment Variable) kiritilmagan!")
 
     init_db()
     _load_admin_boundaries()
-    bot = Bot(token=9290322468:AAErFsd1UmnkBxBCYLQgYfZfBIzQ2Q47CFI, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
     dp.include_router(router)
     await dp.start_polling(bot)
