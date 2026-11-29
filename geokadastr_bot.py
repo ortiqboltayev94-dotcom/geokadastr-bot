@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import html
 import importlib
 import io
@@ -10,6 +11,9 @@ import os
 import re
 import sqlite3
 import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -52,7 +56,7 @@ BOT_TOKEN: str = (
 ).strip()
 OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "").strip()
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "").strip()
 MINI_APP_URL: str = os.getenv(
     "MINI_APP_URL",
     "https://geokadastr-miniapp.vercel.app",
@@ -198,9 +202,6 @@ def _get_history(user_id: int) -> list[dict[str, str]]:
 
 
 def _reverse_geocode_nominatim(lat: float, lon: float) -> dict[str, Any] | None:
-    import urllib.parse
-    import urllib.request
-
     url = (
         f"https://nominatim.openstreetmap.org/reverse"
         f"?lat={urllib.parse.quote(str(lat))}&lon={urllib.parse.quote(str(lon))}"
@@ -234,17 +235,55 @@ def _reverse_geocode_nominatim(lat: float, lon: float) -> dict[str, Any] | None:
         return None
 
 
+def _render_location_map_png(lat: float, lon: float, title: str = "Lokatsiya") -> bytes:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(figsize=(6, 6), dpi=150)
+    delta = 0.015
+
+    ax.set_facecolor("#0f172a")
+    fig.patch.set_facecolor("#0b1220")
+
+    ax.set_xlim(lon - delta, lon + delta)
+    ax.set_ylim(lat - delta, lat + delta)
+
+    ax.grid(True, linestyle="--", linewidth=0.6, color="#334155", alpha=0.8)
+    ax.scatter([lon], [lat], s=140, color="#10d982", edgecolors="#ffffff", linewidth=1.8, zorder=5)
+    ax.annotate(
+        f"{title}\n{lat:.6f}, {lon:.6f}",
+        xy=(lon, lat),
+        xytext=(0, 14),
+        textcoords="offset points",
+        ha="center",
+        color="#f8fafc",
+        fontsize=9,
+        fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#1e293b", edgecolor="#10d982", alpha=0.92),
+        zorder=6,
+    )
+
+    ax.set_xlabel("Uzunlik (Lon)", color="#cbd5e1", fontsize=9)
+    ax.set_ylabel("Kenglik (Lat)", color="#cbd5e1", fontsize=9)
+    ax.set_title("GeoKadastr Pro — Lokatsiya sxemasi", color="#e2e8f0", fontsize=11, pad=10)
+    ax.tick_params(colors="#94a3b8", labelsize=8)
+
+    buf = io.BytesIO()
+    plt.tight_layout()
+    plt.savefig(buf, format="png", facecolor=fig.get_facecolor())
+    plt.close(fig)
+    buf.seek(0)
+    return buf.getvalue()
+
+
 def _call_gemini_api(
     user_text: str,
     image_bytes: bytes | None = None,
     history: list[dict[str, str]] | None = None,
-) -> str | None:
+) -> tuple[str | None, str | None]:
     if not GEMINI_API_KEY:
-        return None
-
-    import urllib.error
-    import urllib.parse
-    import urllib.request
+        return None, "GEMINI_API_KEY kiritilmagan"
 
     system_prompt = (
         "Siz geodeziya, kartografiya, yer kadastri va O'zbekiston yer "
@@ -261,8 +300,6 @@ def _call_gemini_api(
 
     parts: list[dict[str, Any]] = [{"text": (user_text or "").strip() or "Assalomu alaykum!"}]
     if image_bytes:
-        import base64
-
         parts.append(
             {
                 "inline_data": {
@@ -273,11 +310,6 @@ def _call_gemini_api(
         )
     contents.append({"role": "user", "parts": parts})
 
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{urllib.parse.quote(GEMINI_MODEL)}:generateContent"
-        f"?key={urllib.parse.quote(GEMINI_API_KEY)}"
-    )
     payload = json.dumps(
         {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
@@ -286,27 +318,113 @@ def _call_gemini_api(
         }
     ).encode("utf-8")
 
+    candidates_models: list[str] = []
+    for m in (
+        GEMINI_MODEL,
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "gemini-flash-latest",
+    ):
+        clean_m = m.removeprefix("models/").strip()
+        if clean_m and clean_m not in candidates_models:
+            candidates_models.append(clean_m)
+
+    last_err: str | None = None
+    for model_name in candidates_models:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{urllib.parse.quote(model_name)}:generateContent"
+            f"?key={urllib.parse.quote(GEMINI_API_KEY)}"
+        )
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            candidates = body.get("candidates") or []
+            if candidates:
+                c_parts = ((candidates[0].get("content") or {}).get("parts") or [])
+                texts = [str(p.get("text") or "").strip() for p in c_parts if p.get("text")]
+                if texts:
+                    logger.info("Gemini javob berdi (model=%s)", model_name)
+                    return "\n".join(texts), None
+            last_err = f"Gemini bo'sh javob qaytardi ({model_name})"
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="ignore")[:250]
+            except Exception:
+                pass
+            logger.warning("Gemini API HTTP %s (%s): %s", exc.code, model_name, err_body)
+            last_err = f"Gemini HTTP {exc.code} ({model_name})"
+            if exc.code == 404:
+                continue
+            break
+        except Exception as exc:
+            logger.warning("Gemini API so'rov xatosi (%s): %s", model_name, exc)
+            last_err = f"Gemini ulanish xatosi ({model_name})"
+            break
+
+    return None, last_err
+
+
+def _call_openai_api(
+    user_text: str,
+    image_bytes: bytes | None = None,
+    history: list[dict[str, str]] | None = None,
+) -> tuple[str | None, str | None]:
+    if not OPENAI_API_KEY:
+        return None, "OPENAI_API_KEY kiritilmagan"
+
+    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
+    messages: list[dict[str, Any]] = [
+        {
+            "role": "system",
+            "content": (
+                "Siz geodeziya, kartografiya, yer kadastri va O'zbekiston yer "
+                "qonunchiligi bo'yicha tajribali AI ekspertsiz. Javoblarni aniq, "
+                "tushunarli va o'zbek tilida bering."
+            ),
+        }
+    ]
+    for msg in (history or [])[-10:]:
+        if msg.get("role") in ("user", "assistant") and msg.get("content"):
+            messages.append({"role": msg["role"], "content": msg["content"]})
+
+    prompt = (user_text or "").strip() or "Assalomu alaykum!"
+    if image_bytes:
+        prompt = f"{prompt}\n[Foydalanuvchi rasm yubordi]"
+    messages.append({"role": "user", "content": prompt})
+
+    payload = json.dumps(
+        {"model": model, "temperature": 0.3, "messages": messages}
+    ).encode("utf-8")
+
     req = urllib.request.Request(
-        url,
+        "https://api.openai.com/v1/chat/completions",
         data=payload,
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {OPENAI_API_KEY}",
+        },
     )
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             body = json.loads(resp.read().decode("utf-8"))
-        candidates = body.get("candidates") or []
-        if candidates:
-            c_parts = ((candidates[0].get("content") or {}).get("parts") or [])
-            texts = [str(p.get("text") or "").strip() for p in c_parts if p.get("text")]
-            if texts:
-                return "\n".join(texts)
-        return None
+        choices = body.get("choices") or []
+        if choices:
+            text = ((choices[0].get("message") or {}).get("content") or "").strip()
+            if text:
+                return text, None
+        return None, "OpenAI bo'sh javob qaytardi"
     except urllib.error.HTTPError as exc:
-        logger.warning("Gemini API HTTP xatosi: %s", exc.code)
-        return None
+        return None, f"OpenAI HTTP {exc.code}"
     except Exception as exc:
-        logger.warning("Gemini API so'rov xatosi: %s", exc)
-        return None
+        logger.warning("OpenAI so'rov xatosi: %s", exc)
+        return None, "OpenAI ulanish xatosi"
 
 
 def _call_ai_expert(
@@ -314,75 +432,18 @@ def _call_ai_expert(
     image_bytes: bytes | None = None,
     history: list[dict[str, str]] | None = None,
 ) -> str:
-    if callable(getattr(gu, "ask_gemini_kadastr", None)):
-        try:
-            res = gu.ask_gemini_kadastr(user_text, image_bytes, history)
-        except TypeError:
-            res = gu.ask_gemini_kadastr(user_text)
-        if res and "HTTP 429" not in str(res) and "xatosi" not in str(res).lower():
-            return str(res)
+    # 1. Avval Gemini API (sizning shaxsiy kalitingiz bilan)
+    gem_ans, gem_err = _call_gemini_api(user_text, image_bytes=image_bytes, history=history)
+    if gem_ans:
+        return gem_ans
 
-    openai_err: str | None = None
-    if OPENAI_API_KEY:
-        import urllib.error
-        import urllib.request
+    # 2. Zaxira sifatida OpenAI API
+    oa_ans, oa_err = _call_openai_api(user_text, image_bytes=image_bytes, history=history)
+    if oa_ans:
+        return oa_ans
 
-        model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
-        messages: list[dict[str, Any]] = [
-            {
-                "role": "system",
-                "content": (
-                    "Siz geodeziya, kartografiya, yer kadastri va O'zbekiston yer "
-                    "qonunchiligi bo'yicha tajribali AI ekspertsiz. Javoblarni aniq, "
-                    "tushunarli va o'zbek tilida bering."
-                ),
-            }
-        ]
-        for msg in (history or [])[-10:]:
-            if msg.get("role") in ("user", "assistant") and msg.get("content"):
-                messages.append({"role": msg["role"], "content": msg["content"]})
-
-        prompt = (user_text or "").strip() or "Assalomu alaykum!"
-        if image_bytes:
-            prompt = f"{prompt}\n[Foydalanuvchi rasm yubordi]"
-        messages.append({"role": "user", "content": prompt})
-
-        payload = json.dumps(
-            {"model": model, "temperature": 0.3, "messages": messages}
-        ).encode("utf-8")
-
-        req = urllib.request.Request(
-            "https://api.openai.com/v1/chat/completions",
-            data=payload,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {OPENAI_API_KEY}",
-            },
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-            choices = body.get("choices") or []
-            if choices:
-                text = ((choices[0].get("message") or {}).get("content") or "").strip()
-                if text:
-                    return text
-        except urllib.error.HTTPError as exc:
-            openai_err = f"OpenAI API xatosi (HTTP {exc.code})."
-        except Exception as exc:
-            logger.warning("OpenAI so'rov xatosi: %s", exc)
-            openai_err = "OpenAI javobini olishda vaqtinchalik xatolik yuz berdi."
-
-    gemini_ans = _call_gemini_api(user_text, image_bytes=image_bytes, history=history)
-    if gemini_ans:
-        return gemini_ans
-
-    if openai_err:
-        return f"{openai_err} Gemini zaxira javobi ham olinmadi."
-    return (
-        "AI xizmati uchun kalit sozlanmagan. Render Environment bo'limiga "
-        "`GEMINI_API_KEY` yoki `OPENAI_API_KEY` qo'shing."
-    )
+    details = " | ".join(x for x in (gem_err, oa_err) if x)
+    return f"AI javobini olib bo'lmadi ({details})."
 
 
 def _merge_pdfs_bytes(pdf_chunks: list[bytes]) -> bytes:
@@ -486,6 +547,7 @@ async def cmd_help(message: Message, state: FSMContext) -> None:
         "• <b>📏 Masofa va Azimut</b> — ikki nuqta orasidagi masofa va azimut\n"
         "• <b>🤖 AI Kadastr Ekspert</b> — kadastr, geodeziya va yer masalalari bo'yicha AI\n"
         "• <b>📄 PDF Birlashtirish</b> — bir nechta PDF faylni bitta hujjatga birlashtirish\n"
+        "• <b>📍 Lokatsiya yuborish</b> — xarita sxemasi va hududni avtomatik olish\n"
         "• <b>🗺 GeoKadastr Pro Mini App</b> — interaktiv xarita va o'lchov vositasi",
         reply_markup=main_menu_keyboard(),
     )
@@ -494,16 +556,15 @@ async def cmd_help(message: Message, state: FSMContext) -> None:
 @router.message(Command("status"))
 async def cmd_status(message: Message) -> None:
     has_geo_fn = callable(getattr(gu, "geocode_text_address", None))
-    has_ai_fn = callable(getattr(gu, "ask_gemini_kadastr", None))
     await message.answer(
         "<b>Bot holati:</b>\n"
         f"• <code>BOT_TOKEN</code>: {'✅ mavjud' if BOT_TOKEN else '❌ yo‘q'}\n"
         f"• <code>ADMIN_ID</code>: {'✅ ' + str(ADMIN_ID) if ADMIN_ID else '⚠️ kiritilmagan'}\n"
         f"• <code>GEMINI_API_KEY</code>: {'✅ mavjud' if GEMINI_API_KEY else '⚠️ kiritilmagan'}\n"
+        f"• <code>GEMINI_MODEL</code>: <code>{html.escape(GEMINI_MODEL or 'auto (2.5-flash / 2.0-flash)')}</code>\n"
         f"• <code>OPENAI_API_KEY</code>: {'✅ mavjud' if OPENAI_API_KEY else '⚠️ kiritilmagan'}\n"
         f"• <code>MINI_APP_URL</code>: <code>{html.escape(MINI_APP_URL)}</code>\n"
-        f"• <code>geocode_text_address</code>: {'✅ tayyor' if has_geo_fn else '❌ yo‘q'}\n"
-        f"• <code>ask_gemini_kadastr</code>: {'✅ tayyor' if has_ai_fn else '⚠️ fallback'}",
+        f"• <code>geocode_text_address</code>: {'✅ tayyor' if has_geo_fn else '❌ yo‘q'}",
         reply_markup=main_menu_keyboard(),
     )
 
@@ -514,6 +575,45 @@ async def cb_cancel(callback: CallbackQuery, state: FSMContext) -> None:
     if callback.message:
         await callback.message.answer("Amal bekor qilindi.", reply_markup=main_menu_keyboard())
     await callback.answer()
+
+
+@router.message(F.location)
+async def handle_user_location(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    loc = message.location
+    if not loc:
+        return
+
+    lat = float(loc.latitude)
+    lon = float(loc.longitude)
+    loop = asyncio.get_running_loop()
+
+    info = await loop.run_in_executor(None, _reverse_geocode_nominatim, lat, lon)
+    region = (
+        str(info.get("region"))
+        if info and info.get("region")
+        else (
+            str(gu.find_admin_region(lat, lon))
+            if callable(getattr(gu, "find_admin_region", None))
+            else "Aniqlanmadi"
+        )
+    )
+    png_bytes = await loop.run_in_executor(None, _render_location_map_png, lat, lon, region)
+
+    caption_lines = [
+        "<b>📍 Lokatsiya qabul qilindi</b>",
+        f"• Hudud: <b>{html.escape(region)}</b>",
+        f"• Koordinata: <code>{lat:.6f}, {lon:.6f}</code>",
+    ]
+    if info and info.get("display_name"):
+        caption_lines.append(f"• Manzil: {html.escape(str(info['display_name']))}")
+
+    photo_file = BufferedInputFile(png_bytes, filename="location_map.png")
+    await message.answer_photo(
+        photo=photo_file,
+        caption="\n".join(caption_lines),
+        reply_markup=main_menu_keyboard(),
+    )
 
 
 @router.message(F.text == "🔍 Manzil → Koordinata")
@@ -756,6 +856,7 @@ async def show_info(message: Message, state: FSMContext) -> None:
         "<b>GeoKadastr Pro — Ma'lumot</b>\n"
         "• Manzil va koordinata aniqlash\n"
         "• Masofa, azimut va maydon hisoblash\n"
+        "• Lokatsiya yuborilganda xarita sxemasi\n"
         "• PDF hujjatlarni birlashtirish\n"
         "• AI Kadastr Ekspert va Mini App xaritasi\n"
         "• Buyruqlar: <code>/start</code>, <code>/help</code>, <code>/status</code>",
