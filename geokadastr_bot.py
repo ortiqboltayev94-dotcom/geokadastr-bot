@@ -52,8 +52,6 @@ BOT_TOKEN: str = (
 ).strip()
 OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "").strip()
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
-CARD_NUMBER: str = os.getenv("CARD_NUMBER", "").strip()
-BASE_VIP_PRICE: str = os.getenv("BASE_VIP_PRICE", "29 000 so'm").strip()
 MINI_APP_URL: str = os.getenv(
     "MINI_APP_URL",
     "https://geokadastr-miniapp.vercel.app",
@@ -164,7 +162,7 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
         ],
         [
             KeyboardButton(text="📄 PDF Birlashtirish"),
-            KeyboardButton(text="ℹ️ Ma'lumot / VIP"),
+            KeyboardButton(text="ℹ️ Ma'lumot"),
         ],
     ]
     if MINI_APP_URL.startswith("https://"):
@@ -395,7 +393,8 @@ async def cmd_users(message: Message) -> None:
 
 
 @router.message(Command("help"))
-async def cmd_help(message: Message) -> None:
+async def cmd_help(message: Message, state: FSMContext) -> None:
+    await state.clear()
     await message.answer(
         "<b>Mavjud bo'limlar:</b>\n"
         "• <b>🔍 Manzil → Koordinata</b> — hudud yoki manzil nomidan lat/lon topish\n"
@@ -435,6 +434,7 @@ async def cb_cancel(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.message(F.text == "🔍 Manzil → Koordinata")
 async def ask_address_for_coord(message: Message, state: FSMContext) -> None:
+    await state.clear()
     await state.set_state(BotStates.waiting_address_to_coord)
     await message.answer(
         "Hudud yoki manzil nomini yuboring.\n"
@@ -487,6 +487,7 @@ async def handle_address_to_coord(message: Message, state: FSMContext) -> None:
 
 @router.message(F.text == "📍 Koordinata → Manzil")
 async def ask_coord_for_address(message: Message, state: FSMContext) -> None:
+    await state.clear()
     await state.set_state(BotStates.waiting_coord_to_address)
     await message.answer(
         "Koordinatalarni <code>lat, lon</code> ko'rinishida yuboring.\n"
@@ -532,6 +533,7 @@ async def handle_coord_to_address(message: Message, state: FSMContext) -> None:
 
 @router.message(F.text == "📏 Masofa va Azimut")
 async def ask_distance_points(message: Message, state: FSMContext) -> None:
+    await state.clear()
     await state.set_state(BotStates.waiting_distance_points)
     await message.answer(
         "4 ta son yuboring: <code>lat1, lon1, lat2, lon2</code>",
@@ -561,6 +563,7 @@ async def handle_distance_points(message: Message, state: FSMContext) -> None:
 
 @router.message(F.text == "🤖 AI Kadastr Ekspert")
 async def ask_ai_question(message: Message, state: FSMContext) -> None:
+    await state.clear()
     await state.set_state(BotStates.waiting_ai_question)
     await message.answer(
         "Kadastr, geodeziya yoki yer masalalari bo'yicha savolingizni yozing:",
@@ -611,6 +614,7 @@ async def handle_ai_question(message: Message, state: FSMContext) -> None:
 
 @router.message(F.text == "📄 PDF Birlashtirish")
 async def ask_pdf_files(message: Message, state: FSMContext) -> None:
+    await state.clear()
     await state.set_state(BotStates.waiting_pdf_merge)
     await state.update_data(pdfs=[])
     await message.answer(
@@ -661,20 +665,23 @@ async def run_pdf_merge(message: Message, state: FSMContext) -> None:
     )
 
 
-@router.message(F.text == "ℹ️ Ma'lumot / VIP")
-async def show_info_vip(message: Message) -> None:
-    card_line = f"• Karta: <code>{html.escape(CARD_NUMBER)}</code>\n" if CARD_NUMBER else ""
+@router.message(F.text.in_({"ℹ️ Ma'lumot", "ℹ️ Ma'lumot / VIP"}))
+async def show_info(message: Message, state: FSMContext) -> None:
+    await state.clear()
     await message.answer(
         "<b>GeoKadastr Pro — Ma'lumot</b>\n"
-        f"• Tarif: <b>{html.escape(BASE_VIP_PRICE)}</b>\n"
-        f"{card_line}"
-        "• Yordam: <code>/help</code>",
+        "• Manzil va koordinata aniqlash\n"
+        "• Masofa, azimut va maydon hisoblash\n"
+        "• PDF hujjatlarni birlashtirish\n"
+        "• AI Kadastr Ekspert va Mini App xaritasi\n"
+        "• Buyruqlar: <code>/start</code>, <code>/help</code>, <code>/status</code>",
         reply_markup=main_menu_keyboard(),
     )
 
 
 @router.message(F.web_app_data)
-async def handle_webapp_data(message: Message) -> None:
+async def handle_webapp_data(message: Message, state: FSMContext) -> None:
+    await state.clear()
     raw = message.web_app_data.data if message.web_app_data else ""
     try:
         parsed = json.loads(raw)
