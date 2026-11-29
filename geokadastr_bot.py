@@ -8,7 +8,9 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +41,7 @@ logging.basicConfig(
 logger = logging.getLogger("geokadastr_bot")
 
 BASE_DIR = Path(__file__).resolve().parent
+DB_PATH = Path(os.getenv("USERS_DB_PATH", str(BASE_DIR / "geokadastr_users.sqlite3")))
 
 # Muhit o'zgaruvchilari (Render Environment)
 BOT_TOKEN: str = (
@@ -51,7 +54,6 @@ OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "").strip()
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
 CARD_NUMBER: str = os.getenv("CARD_NUMBER", "").strip()
 BASE_VIP_PRICE: str = os.getenv("BASE_VIP_PRICE", "29 000 so'm").strip()
-
 MINI_APP_URL: str = os.getenv(
     "MINI_APP_URL",
     "https://geokadastr-miniapp.vercel.app",
@@ -60,7 +62,7 @@ MINI_APP_URL: str = os.getenv(
 _raw_admin_id = os.getenv("ADMIN_ID", "").strip()
 ADMIN_ID: int | None = int(_raw_admin_id) if _raw_admin_id.isdigit() else None
 
-# Ixtiyoriy database.py va texts.py modullarini xavfsiz ulash
+# Ixtiyoriy modullarni xavfsiz ulash
 db_module: Any | None = None
 texts_module: Any | None = None
 for mod_name in ("database", "texts"):
@@ -74,9 +76,72 @@ for mod_name in ("database", "texts"):
         logger.warning("Ixtiyoriy modul '%s' yuklanmadi: %s", mod_name, exc)
 
 router = Router()
-
-# Foydalanuvchi bo'yicha qisqa AI suhbat tarixi
 _CHAT_HISTORY: dict[int, list[dict[str, str]]] = {}
+
+
+def _init_users_db() -> None:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                user_id INTEGER PRIMARY KEY,
+                first_name TEXT,
+                username TEXT,
+                starts_count INTEGER NOT NULL DEFAULT 1,
+                first_seen TEXT NOT NULL,
+                last_seen TEXT NOT NULL
+            )
+            """
+        )
+        conn.commit()
+
+
+def _record_user_start(user_id: int, first_name: str, username: str) -> tuple[bool, int]:
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute(
+            "SELECT starts_count FROM users WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        if row is None:
+            conn.execute(
+                """
+                INSERT INTO users (user_id, first_name, username, starts_count, first_seen, last_seen)
+                VALUES (?, ?, ?, 1, ?, ?)
+                """,
+                (user_id, first_name, username, now_str, now_str),
+            )
+            conn.commit()
+            return True, 1
+
+        new_count = int(row[0]) + 1
+        conn.execute(
+            """
+            UPDATE users
+            SET first_name = ?, username = ?, starts_count = ?, last_seen = ?
+            WHERE user_id = ?
+            """,
+            (first_name, username, new_count, now_str, user_id),
+        )
+        conn.commit()
+        return False, new_count
+
+
+def _get_recent_users(limit: int = 25) -> tuple[int, list[tuple[Any, ...]]]:
+    with sqlite3.connect(DB_PATH) as conn:
+        total_row = conn.execute("SELECT COUNT(*) FROM users").fetchone()
+        total = int(total_row[0]) if total_row else 0
+        rows = conn.execute(
+            """
+            SELECT user_id, first_name, username, starts_count, last_seen
+            FROM users
+            ORDER BY last_seen DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return total, rows
 
 
 class BotStates(StatesGroup):
@@ -156,7 +221,7 @@ def _reverse_geocode_nominatim(lat: float, lon: float) -> dict[str, Any] | None:
             return None
         region = (
             gu.find_admin_region(lat, lon)
-            if hasattr(gu, "find_admin_region")
+            if callable(getattr(gu, "find_admin_region", None))
             else "Aniqlanmadi"
         )
         return {
@@ -175,11 +240,7 @@ def _call_ai_expert(
     image_bytes: bytes | None = None,
     history: list[dict[str, str]] | None = None,
 ) -> str:
-    """
-    geo_utils.ask_gemini_kadastr mavjud bo'lsa uni chaqiradi,
-    aks holda OPENAI_API_KEY orqali to'g'ridan-to'g'ri javob qaytaradi.
-    """
-    if hasattr(gu, "ask_gemini_kadastr"):
+    if callable(getattr(gu, "ask_gemini_kadastr", None)):
         try:
             return str(gu.ask_gemini_kadastr(user_text, image_bytes, history))
         except TypeError:
@@ -187,8 +248,8 @@ def _call_ai_expert(
 
     if not OPENAI_API_KEY:
         return (
-            "AI xizmati uchun kalit sozlanmagan. Render Environment bo‘limiga "
-            "`OPENAI_API_KEY` (yoki `GEMINI_API_KEY`) qo‘shing."
+            "AI xizmati uchun kalit sozlanmagan. Render Environment bo'limiga "
+            "`OPENAI_API_KEY` (yoki `GEMINI_API_KEY`) qo'shing."
         )
 
     import urllib.error
@@ -199,9 +260,9 @@ def _call_ai_expert(
         {
             "role": "system",
             "content": (
-                "Siz geodeziya, kartografiya, yer kadastri va O‘zbekiston yer "
-                "qonunchiligi bo‘yicha tajribali AI ekspertsiz. Javoblarni aniq, "
-                "tushunarli va o‘zbek tilida bering."
+                "Siz geodeziya, kartografiya, yer kadastri va O'zbekiston yer "
+                "qonunchiligi bo'yicha tajribali AI ekspertsiz. Javoblarni aniq, "
+                "tushunarli va o'zbek tilida bering."
             ),
         }
     ]
@@ -211,7 +272,7 @@ def _call_ai_expert(
 
     prompt = (user_text or "").strip() or "Assalomu alaykum!"
     if image_bytes:
-        prompt = f"{prompt}\n[Foydalanuvchi rasm/hujjat yubordi]"
+        prompt = f"{prompt}\n[Foydalanuvchi rasm yubordi]"
     messages.append({"role": "user", "content": prompt})
 
     payload = json.dumps(
@@ -243,7 +304,6 @@ def _call_ai_expert(
 
 
 def _merge_pdfs_bytes(pdf_chunks: list[bytes]) -> bytes:
-    """pypdf yordamida bir nechta PDF faylni bitta PDFga birlashtiradi."""
     from pypdf import PdfMerger, PdfReader, PdfWriter
 
     try:
@@ -268,24 +328,82 @@ def _merge_pdfs_bytes(pdf_chunks: list[bytes]) -> bytes:
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext) -> None:
     await state.clear()
-    user_name = html.escape(message.from_user.first_name if message.from_user else "Foydalanuvchi")
+    user = message.from_user
+    uid = user.id if user else 0
+    first_name = user.first_name if user and user.first_name else "Foydalanuvchi"
+    username = f"@{user.username}" if user and user.username else "username yo'q"
+
+    is_new = False
+    starts_count = 1
+    if uid:
+        is_new, starts_count = _record_user_start(uid, first_name, username)
+
+    logger.info(
+        "/start -> id=%s | name=%s | username=%s | new=%s | count=%s",
+        uid,
+        first_name,
+        username,
+        is_new,
+        starts_count,
+    )
+
+    if ADMIN_ID and uid and uid != ADMIN_ID:
+        try:
+            holat = "Yangi foydalanuvchi" if is_new else f"Qayta kirish ({starts_count}-marta)"
+            await message.bot.send_message(
+                ADMIN_ID,
+                f"<b>👤 Botga /start: {holat}</b>\n"
+                f"• Ism: <b>{html.escape(first_name)}</b>\n"
+                f"• Username: <code>{html.escape(username)}</code>\n"
+                f"• ID: <code>{uid}</code>",
+            )
+        except Exception as exc:
+            logger.warning("Adminga /start xabarini yuborishda xato: %s", exc)
+
+    safe_name = html.escape(first_name)
     await message.answer(
-        f"Assalomu alaykum, <b>{user_name}</b>!\n\n"
+        f"Assalomu alaykum, <b>{safe_name}</b>!\n\n"
         "<b>GeoKadastr Pro</b> botiga xush kelibsiz.\n"
-        "Kerakli bo‘limni pastdagi menyudan tanlang:",
+        "Kerakli bo'limni pastdagi menyudan tanlang:",
         reply_markup=main_menu_keyboard(),
     )
+
+
+@router.message(Command("users"))
+async def cmd_users(message: Message) -> None:
+    uid = message.from_user.id if message.from_user else 0
+    if ADMIN_ID is None or uid != ADMIN_ID:
+        await message.answer("Bu buyruq faqat administrator uchun.")
+        return
+
+    total, rows = _get_recent_users(limit=25)
+    if not rows:
+        await message.answer("Hozircha foydalanuvchilar ro'yxati bo'sh.")
+        return
+
+    lines = [f"<b>👥 Foydalanuvchilar (jami: {total} ta, oxirgi {len(rows)} ta):</b>\n"]
+    for idx, (u_id, f_name, u_name, cnt, last_seen) in enumerate(rows, start=1):
+        lines.append(
+            f"{idx}. <b>{html.escape(str(f_name or '-'))}</b> "
+            f"(<code>{html.escape(str(u_name or '-'))}</code>) · ID: <code>{u_id}</code> · "
+            f"<b>{cnt}</b>x · <i>{html.escape(str(last_seen))}</i>"
+        )
+
+    text_out = "\n".join(lines)
+    for start_idx in range(0, len(text_out), 3900):
+        await message.answer(text_out[start_idx : start_idx + 3900])
 
 
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
     await message.answer(
-        "<b>Mavjud bo‘limlar:</b>\n"
-        "• <b>🔍 Manzil → Koordinata</b> — hudud yoki manzil nomidan (masalan: <code>Yakkabog' tumani</code>) lat/lon topish\n"
-        "• <b>📍 Koordinata → Manzil</b> — <code>lat, lon</code> (masalan: <code>38.9400, 66.7100</code>) bo‘yicha hududni aniqlash\n"
-        "• <b>📏 Masofa va Azimut</b> — ikki nuqta orasidagi masofa (m/km) va azimut (0°–360°)\n"
-        "• <b>🤖 AI Kadastr Ekspert</b> — kadastr, geodeziya va yer masalalari bo‘yicha AI savol-javob\n"
-        "• <b>📄 PDF Birlashtirish</b> — bir nechta PDF faylni bitta hujjatga birlashtirish",
+        "<b>Mavjud bo'limlar:</b>\n"
+        "• <b>🔍 Manzil → Koordinata</b> — hudud yoki manzil nomidan lat/lon topish\n"
+        "• <b>📍 Koordinata → Manzil</b> — <code>lat, lon</code> bo'yicha hududni aniqlash\n"
+        "• <b>📏 Masofa va Azimut</b> — ikki nuqta orasidagi masofa va azimut\n"
+        "• <b>🤖 AI Kadastr Ekspert</b> — kadastr, geodeziya va yer masalalari bo'yicha AI\n"
+        "• <b>📄 PDF Birlashtirish</b> — bir nechta PDF faylni bitta hujjatga birlashtirish\n"
+        "• <b>🗺 GeoKadastr Pro Mini App</b> — interaktiv xarita va o'lchov vositasi",
         reply_markup=main_menu_keyboard(),
     )
 
@@ -297,8 +415,10 @@ async def cmd_status(message: Message) -> None:
     await message.answer(
         "<b>Bot holati:</b>\n"
         f"• <code>BOT_TOKEN</code>: {'✅ mavjud' if BOT_TOKEN else '❌ yo‘q'}\n"
+        f"• <code>ADMIN_ID</code>: {'✅ ' + str(ADMIN_ID) if ADMIN_ID else '⚠️ kiritilmagan'}\n"
         f"• <code>OPENAI_API_KEY</code>: {'✅ mavjud' if OPENAI_API_KEY else '⚠️ kiritilmagan'}\n"
         f"• <code>GEMINI_API_KEY</code>: {'✅ mavjud' if GEMINI_API_KEY else '⚠️ kiritilmagan'}\n"
+        f"• <code>MINI_APP_URL</code>: <code>{html.escape(MINI_APP_URL)}</code>\n"
         f"• <code>geocode_text_address</code>: {'✅ tayyor' if has_geo_fn else '❌ yo‘q'}\n"
         f"• <code>ask_gemini_kadastr</code>: {'✅ tayyor' if has_ai_fn else '⚠️ fallback'}",
         reply_markup=main_menu_keyboard(),
@@ -313,13 +433,12 @@ async def cb_cancel(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
 
 
-# 1. Manzil -> Koordinata
 @router.message(F.text == "🔍 Manzil → Koordinata")
 async def ask_address_for_coord(message: Message, state: FSMContext) -> None:
     await state.set_state(BotStates.waiting_address_to_coord)
     await message.answer(
         "Hudud yoki manzil nomini yuboring.\n"
-        "Masalan: <code>Yakkabog' tumani</code> yoki <code>Toshkent, Olmazor</code>",
+        "Masalan: <code>Yakkabog' tumani</code>",
         reply_markup=cancel_inline_keyboard(),
     )
 
@@ -334,7 +453,7 @@ async def handle_address_to_coord(message: Message, state: FSMContext) -> None:
     if not callable(getattr(gu, "geocode_text_address", None)):
         await state.clear()
         await message.answer(
-            "<code>geo_utils.py</code> ichida <code>geocode_text_address</code> funksiyasi topilmadi.",
+            "<code>geo_utils.py</code> ichida <code>geocode_text_address</code> topilmadi.",
             reply_markup=main_menu_keyboard(),
         )
         return
@@ -345,7 +464,7 @@ async def handle_address_to_coord(message: Message, state: FSMContext) -> None:
 
     if not result:
         await message.answer(
-            f"«<b>{html.escape(query)}</b>» bo‘yicha koordinatalar topilmadi. Boshqa nom bilan urinib ko‘ring.",
+            f"«<b>{html.escape(query)}</b>» bo'yicha koordinatalar topilmadi.",
             reply_markup=main_menu_keyboard(),
         )
         return
@@ -357,22 +476,20 @@ async def handle_address_to_coord(message: Message, state: FSMContext) -> None:
 
     await message.answer(
         "<b>📍 Koordinatalar aniqlandi:</b>\n"
-        f"• So‘rov: <b>{html.escape(query)}</b>\n"
+        f"• So'rov: <b>{html.escape(query)}</b>\n"
         f"• Hudud: <b>{region}</b>\n"
         f"• Kenglik (Lat): <code>{lat:.6f}</code>\n"
         f"• Uzunlik (Lon): <code>{lon:.6f}</code>\n"
-        f"• Manzil: {disp}\n"
-        f"• Xarita: https://www.openstreetmap.org/?mlat={lat:.6f}&mlon={lon:.6f}#map=13/{lat:.6f}/{lon:.6f}",
+        f"• Manzil: {disp}",
         reply_markup=main_menu_keyboard(),
     )
 
 
-# 2. Koordinata -> Manzil
 @router.message(F.text == "📍 Koordinata → Manzil")
 async def ask_coord_for_address(message: Message, state: FSMContext) -> None:
     await state.set_state(BotStates.waiting_coord_to_address)
     await message.answer(
-        "Koordinatalarni <code>lat, lon</code> ko‘rinishida yuboring.\n"
+        "Koordinatalarni <code>lat, lon</code> ko'rinishida yuboring.\n"
         "Masalan: <code>38.9400, 66.7100</code>",
         reply_markup=cancel_inline_keyboard(),
     )
@@ -383,7 +500,7 @@ async def handle_coord_to_address(message: Message, state: FSMContext) -> None:
     raw = (message.text or "").strip()
     coords = gu.parse_coordinates(raw) if callable(getattr(gu, "parse_coordinates", None)) else []
     if not coords:
-        await message.answer("Noto‘g‘ri format. Masalan: <code>38.9400, 66.7100</code>")
+        await message.answer("Noto'g'ri format. Masalan: <code>38.9400, 66.7100</code>")
         return
 
     lat, lon = coords[0]
@@ -399,8 +516,7 @@ async def handle_coord_to_address(message: Message, state: FSMContext) -> None:
         )
         await message.answer(
             f"Koordinata: <code>{lat:.6f}, {lon:.6f}</code>\n"
-            f"Hudud: <b>{html.escape(str(region))}</b>\n"
-            "Tashqi manzil xizmatidan javob olinmadi.",
+            f"Hudud: <b>{html.escape(str(region))}</b>",
             reply_markup=main_menu_keyboard(),
         )
         return
@@ -414,13 +530,11 @@ async def handle_coord_to_address(message: Message, state: FSMContext) -> None:
     )
 
 
-# 3. Masofa va Azimut
 @router.message(F.text == "📏 Masofa va Azimut")
 async def ask_distance_points(message: Message, state: FSMContext) -> None:
     await state.set_state(BotStates.waiting_distance_points)
     await message.answer(
-        "Ikki nuqta koordinatasini yuboring (4 ta son: <code>lat1, lon1, lat2, lon2</code>).\n"
-        "Masalan: <code>41.3111, 69.2797, 38.9400, 66.7100</code>",
+        "4 ta son yuboring: <code>lat1, lon1, lat2, lon2</code>",
         reply_markup=cancel_inline_keyboard(),
     )
 
@@ -429,9 +543,7 @@ async def ask_distance_points(message: Message, state: FSMContext) -> None:
 async def handle_distance_points(message: Message, state: FSMContext) -> None:
     nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", message.text or "")]
     if len(nums) < 4:
-        await message.answer(
-            "Kamida 4 ta koordinata soni kiriting: <code>lat1, lon1, lat2, lon2</code>"
-        )
+        await message.answer("Kamida 4 ta son kiriting: <code>lat1, lon1, lat2, lon2</code>")
         return
 
     lat1, lon1, lat2, lon2 = nums[0], nums[1], nums[2], nums[3]
@@ -441,20 +553,17 @@ async def handle_distance_points(message: Message, state: FSMContext) -> None:
 
     await message.answer(
         "<b>📏 Hisob-kitob natijasi:</b>\n"
-        f"• 1-nuqta: <code>{lat1:.6f}, {lon1:.6f}</code>\n"
-        f"• 2-nuqta: <code>{lat2:.6f}, {lon2:.6f}</code>\n"
         f"• Masofa: <b>{dist_m:,.2f} m</b> ({dist_m / 1000.0:,.3f} km)\n"
         f"• Azimut: <b>{bearing:.2f}°</b>",
         reply_markup=main_menu_keyboard(),
     )
 
 
-# 4. AI Kadastr Ekspert
 @router.message(F.text == "🤖 AI Kadastr Ekspert")
 async def ask_ai_question(message: Message, state: FSMContext) -> None:
     await state.set_state(BotStates.waiting_ai_question)
     await message.answer(
-        "Kadastr, geodeziya, yer toifalari yoki RTK/GIS bo‘yicha savolingizni yozing:",
+        "Kadastr, geodeziya yoki yer masalalari bo'yicha savolingizni yozing:",
         reply_markup=cancel_inline_keyboard(),
     )
 
@@ -494,18 +603,18 @@ async def handle_ai_question(message: Message, state: FSMContext) -> None:
 
     safe_text = html.escape(answer_text)
     for chunk_start in range(0, len(safe_text), 3900):
-        chunk = safe_text[chunk_start : chunk_start + 3900]
-        await message.answer(chunk, reply_markup=main_menu_keyboard())
+        await message.answer(
+            safe_text[chunk_start : chunk_start + 3900],
+            reply_markup=main_menu_keyboard(),
+        )
 
 
-# 5. PDF Birlashtirish
 @router.message(F.text == "📄 PDF Birlashtirish")
 async def ask_pdf_files(message: Message, state: FSMContext) -> None:
     await state.set_state(BotStates.waiting_pdf_merge)
     await state.update_data(pdfs=[])
     await message.answer(
-        "Birlashtirmoqchi bo‘lgan <b>PDF</b> fayllarni ketma-ket yuboring (kamida 2 ta).\n"
-        "Tugagach <code>/merge</code> deb yuboring yoki «❌ Bekor qilish» ni bosing.",
+        "Kamida 2 ta <b>PDF</b> fayl yuboring, keyin <code>/merge</code> deb yozing.",
         reply_markup=cancel_inline_keyboard(),
     )
 
@@ -514,7 +623,7 @@ async def ask_pdf_files(message: Message, state: FSMContext) -> None:
 async def collect_pdf_file(message: Message, state: FSMContext) -> None:
     doc = message.document
     if not doc or not (doc.file_name or "").lower().endswith(".pdf"):
-        await message.answer("Faqat <b>.pdf</b> formatdagi fayl yuboring.")
+        await message.answer("Faqat <b>.pdf</b> fayl yuboring.")
         return
 
     buf = io.BytesIO()
@@ -526,8 +635,7 @@ async def collect_pdf_file(message: Message, state: FSMContext) -> None:
 
     await message.answer(
         f"✅ <b>{html.escape(doc.file_name or 'fayl.pdf')}</b> qabul qilindi "
-        f"(jami: <b>{len(pdfs)}</b> ta PDF).\n"
-        "Yana PDF yuboring yoki birlashtirish uchun <code>/merge</code> yuboring."
+        f"(jami: <b>{len(pdfs)}</b> ta)."
     )
 
 
@@ -536,7 +644,7 @@ async def run_pdf_merge(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     pdfs: list[dict[str, Any]] = list(data.get("pdfs") or [])
     if len(pdfs) < 2:
-        await message.answer("Kamida <b>2 ta</b> PDF fayl yuborishingiz kerak.")
+        await message.answer("Kamida <b>2 ta</b> PDF fayl yuboring.")
         return
 
     await state.clear()
@@ -548,39 +656,51 @@ async def run_pdf_merge(message: Message, state: FSMContext) -> None:
     out_file = BufferedInputFile(merged_bytes, filename="birlashgan_hujjat.pdf")
     await message.answer_document(
         document=out_file,
-        caption=f"✅ {len(pdfs)} ta PDF fayl muvaffaqiyatli birlashtirildi.",
+        caption=f"✅ {len(pdfs)} ta PDF fayl birlashtirildi.",
         reply_markup=main_menu_keyboard(),
     )
 
 
-# 6. Ma'lumot / VIP
 @router.message(F.text == "ℹ️ Ma'lumot / VIP")
 async def show_info_vip(message: Message) -> None:
     card_line = f"• Karta: <code>{html.escape(CARD_NUMBER)}</code>\n" if CARD_NUMBER else ""
     await message.answer(
         "<b>GeoKadastr Pro — Ma'lumot</b>\n"
-        "• Loyiha: Geodeziya, kartografiya va kadastr yordamchisi\n"
-        f"• Asosiy VIP tarif: <b>{html.escape(BASE_VIP_PRICE)}</b>\n"
+        f"• Tarif: <b>{html.escape(BASE_VIP_PRICE)}</b>\n"
         f"{card_line}"
-        "• Admin bilan bog‘lanish: <code>/help</code>",
+        "• Yordam: <code>/help</code>",
         reply_markup=main_menu_keyboard(),
     )
 
 
-# WebApp'dan yuborilgan ma'lumotlarni qabul qilish
 @router.message(F.web_app_data)
 async def handle_webapp_data(message: Message) -> None:
     raw = message.web_app_data.data if message.web_app_data else ""
     try:
         parsed = json.loads(raw)
-        pretty = html.escape(json.dumps(parsed, ensure_ascii=False, indent=2))
-        await message.answer(
-            f"<b>📡 Mini App ma'lumoti qabul qilindi:</b>\n<pre>{pretty[:3500]}</pre>",
-            reply_markup=main_menu_keyboard(),
-        )
     except Exception:
         await message.answer(
             f"<b>📡 Mini App ma'lumoti:</b>\n<code>{html.escape(raw[:3500])}</code>",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
+    if isinstance(parsed, dict):
+        summary = (
+            "<b>📡 Mini App ma'lumoti qabul qilindi</b>\n"
+            f"• Amal: <b>{html.escape(str(parsed.get('action') or '-'))}</b>\n"
+            f"• Hudud: <b>{html.escape(str(parsed.get('region') or '-'))}</b>\n"
+            f"• Yer toifasi: <code>{html.escape(str(parsed.get('land_category') or '-'))}</code>\n"
+            f"• Koordinata: <code>{html.escape(str(parsed.get('lat')))} , {html.escape(str(parsed.get('lon')))}</code>\n"
+            f"• Masofa / Maydon: <b>{html.escape(str(parsed.get('distance_m') or 0))} m</b> / "
+            f"<b>{html.escape(str(parsed.get('area_m2') or 0))} m²</b>\n"
+            f"• Izoh: {html.escape(str(parsed.get('note') or '-'))}"
+        )
+        await message.answer(summary, reply_markup=main_menu_keyboard())
+    else:
+        pretty = html.escape(json.dumps(parsed, ensure_ascii=False, indent=2))
+        await message.answer(
+            f"<b>📡 Mini App JSON:</b>\n<pre>{pretty[:3500]}</pre>",
             reply_markup=main_menu_keyboard(),
         )
 
@@ -588,11 +708,10 @@ async def handle_webapp_data(message: Message) -> None:
 async def main() -> None:
     if not BOT_TOKEN:
         raise RuntimeError(
-            "BOT_TOKEN muhit o‘zgaruvchisi (Environment Variable) kiritilmagan!"
+            "BOT_TOKEN muhit o'zgaruvchisi (Environment Variable) kiritilmagan!"
         )
 
-    # Agar Render'da avvalgi faylda token hardcoded yozilgan bo'lsa,
-    # shu yerda ortiqcha tekshiruv yo'q — faqat BOT_TOKEN ishlatiladi.
+    _init_users_db()
     with tempfile.TemporaryDirectory():
         pass
 
