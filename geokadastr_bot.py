@@ -54,7 +54,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = Path(os.getenv("USERS_DB_PATH", str(BASE_DIR / "geokadastr_users.sqlite3")))
 
 # Muhit o'zgaruvchilari kodga yozilmaydi, faqat os.environ / os.getenv orqali o'qiladi
-BOT_TOKEN: str = os.environ["9290322468:AAG28YcoHmpr5GpevMkmSMQKut5Ei1k9v5E"].strip()
+BOT_TOKEN: str = os.environ["9290322468:AAGmxyEJdRhCvg2LltGmrcLmXS5UbTekmjE"].strip()
 BASE_URL: str = os.environ["[https://geokadastr-bot.onrender.com](https://geokadastr-bot.onrender.com)"].strip().rstrip("/")
 WEBHOOK_SECRET: str = os.environ["gk_secret_98a7b6c5d4e3f2a1"].strip()
 WEBHOOK_PATH: str = "/webhook"
