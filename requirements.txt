@@ -14,3 +14,4 @@ requests
 geopy
 Pillow
 pypdf
+ezdxf>=1.1.0
