@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from aiohttp import web
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
@@ -38,6 +39,7 @@ from aiogram.types import (
     TelegramObject,
     WebAppInfo,
 )
+from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 
 import geo_converter as gc
 import geo_utils as gu
@@ -51,12 +53,12 @@ logger = logging.getLogger("geokadastr_bot")
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = Path(os.getenv("USERS_DB_PATH", str(BASE_DIR / "geokadastr_users.sqlite3")))
 
-BOT_TOKEN: str = (
-    os.getenv("BOT_TOKEN")
-    or os.getenv("TELEGRAM_BOT_TOKEN")
-    or os.getenv("TOKEN")
-    or ""
-).strip()
+# Muhit o'zgaruvchilari kodga yozilmaydi, faqat os.environ / os.getenv orqali o'qiladi
+BOT_TOKEN: str = os.environ["BOT_TOKEN"].strip()
+BASE_URL: str = os.environ["BASE_URL"].strip().rstrip("/")
+WEBHOOK_SECRET: str = os.environ["WEBHOOK_SECRET"].strip()
+WEBHOOK_PATH: str = "/webhook"
+
 OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "").strip()
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "").strip()
@@ -912,8 +914,6 @@ async def start_register(message: Message, state: FSMContext) -> None:
 
 @router.message(AuthStates.reg_login)
 async def process_reg_login(message: Message, state: FSMContext) -> None:
-    uid = message.from_user.id if message.from_user else 0
-    lang = _get_user_lang(uid)
     login = (message.text or "").strip().lower()
     if not re.fullmatch(r"[a-z0-9_]{4,24}", login):
         await message.answer("Login: 4–24 ta belgi (<code>a-z</code>, <code>0-9</code>, <code>_</code>).")
@@ -927,6 +927,8 @@ async def process_reg_login(message: Message, state: FSMContext) -> None:
 
     await state.update_data(reg_login=login)
     await state.set_state(AuthStates.reg_password)
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     txt = (
         "Теперь введите <b>пароль</b> (минимум 4 символа):"
         if lang == "ru"
@@ -1256,7 +1258,10 @@ async def cmd_status(message: Message) -> None:
     await message.answer(
         "<b>Bot holati:</b>\n"
         f"• Faol login: <code>{html.escape(logged_login)}</code> (<code>{html.escape(lang)}</code>)\n"
-        f"• <code>BOT_TOKEN</code>: {'✅ mavjud' if BOT_TOKEN else '❌ yo‘q'}\n"
+        f"• Rejim: <b>Webhook (<code>{html.escape(WEBHOOK_PATH)}</code>)</b>\n"
+        f"• <code>BOT_TOKEN</code>: ✅ mavjud\n"
+        f"• <code>BASE_URL</code>: ✅ {html.escape(BASE_URL)}\n"
+        f"• <code>WEBHOOK_SECRET</code>: ✅ mavjud\n"
         f"• <code>ADMIN_ID</code>: {'✅ ' + str(ADMIN_ID) if ADMIN_ID else '⚠️ kiritilmagan'}\n"
         f"• <code>GEMINI_API_KEY</code>: {'✅ mavjud' if GEMINI_API_KEY else '⚠️ kiritilmagan'}\n"
         f"• <code>OPENAI_API_KEY</code>: {'✅ mavjud' if OPENAI_API_KEY else '⚠️ kiritilmagan'}\n"
@@ -1644,12 +1649,36 @@ async def handle_webapp_data(message: Message, state: FSMContext) -> None:
         )
 
 
-async def main() -> None:
-    if not BOT_TOKEN:
-        raise RuntimeError(
-            "BOT_TOKEN muhit o'zgaruvchisi (Environment Variable) kiritilmagan!"
-        )
+# ==================== WEBHOOK (AIOHTTP) ISHGA TUSHIRISH ====================
 
+async def _healthcheck(_request: web.Request) -> web.Response:
+    # Hosting health-check so'rovlari uchun tezkor 200 OK javob
+    return web.Response(text="OK")
+
+
+def _build_storage() -> Any:
+    # Bir nechta replika ishlaganda REDIS_URL orqali umumiy FSM holatini saqlash
+    redis_url = os.getenv("REDIS_URL", "").strip()
+    if redis_url:
+        from aiogram.fsm.storage.redis import RedisStorage
+
+        return RedisStorage.from_url(redis_url)
+    return MemoryStorage()
+
+
+async def on_startup(bot: Bot) -> None:
+    # Bot ishga tushganda maxfiy token bilan webhook o'rnatish va kutilayotgan update'larni tozalash
+    webhook_url = f"{BASE_URL}{WEBHOOK_PATH}"
+    await bot.set_webhook(
+        url=webhook_url,
+        secret_token=WEBHOOK_SECRET,
+        drop_pending_updates=True,
+    )
+    logger.info("Webhook o'rnatildi: %s", webhook_url)
+
+
+def main() -> None:
+    # Bazani tayyorlash, Bot va Dispatcher'ni webhook rejimida sozlash
     _init_db()
     with tempfile.TemporaryDirectory():
         pass
@@ -1658,14 +1687,28 @@ async def main() -> None:
         token=BOT_TOKEN,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
-    dp = Dispatcher(storage=MemoryStorage())
+    dp = Dispatcher(storage=_build_storage())
     dp.message.middleware(AuthMiddleware())
     dp.include_router(router)
+    dp.startup.register(on_startup)
 
-    await bot.delete_webhook(drop_pending_updates=True)
-    logger.info("GeoKadastr Pro bot polling ishga tushmoqda...")
-    await dp.start_polling(bot)
+    app = web.Application()
+    app.router.add_get("/", _healthcheck)
+    app.router.add_get("/health", _healthcheck)
+
+    # Telegram webhook so'rovlarini secret_token orqali tekshirib qabul qilish
+    SimpleRequestHandler(
+        dispatcher=dp,
+        bot=bot,
+        secret_token=WEBHOOK_SECRET,
+    ).register(app, path=WEBHOOK_PATH)
+    setup_application(app, dp, bot=bot)
+
+    # PORT o'zgaruvchisini muhitdan o'qib, aiohttp web serverni ishga tushirish
+    port = int(os.environ.get("PORT", 8080))
+    logger.info("GeoKadastr Pro webhook server 0.0.0.0:%s da ishga tushmoqda...", port)
+    web.run_app(app, host="0.0.0.0", port=port)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()
