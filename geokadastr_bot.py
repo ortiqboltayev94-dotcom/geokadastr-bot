@@ -240,9 +240,11 @@ def _hash_password(password: str, salt: str | None = None) -> str:
 
 
 def _verify_password(password: str, stored_hash: str) -> bool:
-    if "$" not in stored_hash:
+    if not password or not stored_hash or "$" not in stored_hash:
         return False
-    salt, _ = stored_hash.split("$", 1)
+    salt, expected_digest = stored_hash.split("$", 1)
+    if not salt or not expected_digest:
+        return False
     return secrets.compare_digest(_hash_password(password, salt), stored_hash)
 
 
@@ -913,7 +915,7 @@ async def start_register(message: Message, state: FSMContext) -> None:
     await message.answer(txt, reply_markup=cancel_inline_keyboard(lang))
 
 
-@router.message(AuthStates.reg_login)
+@router.message(AuthStates.reg_login, F.text)
 async def process_reg_login(message: Message, state: FSMContext) -> None:
     login = (message.text or "").strip().lower()
     if not re.fullmatch(r"[a-z0-9_]{4,24}", login):
@@ -940,7 +942,7 @@ async def process_reg_login(message: Message, state: FSMContext) -> None:
     await message.answer(txt)
 
 
-@router.message(AuthStates.reg_password)
+@router.message(AuthStates.reg_password, F.text)
 async def process_reg_password(message: Message, state: FSMContext) -> None:
     uid = message.from_user.id if message.from_user else 0
     lang = _get_user_lang(uid)
@@ -955,7 +957,12 @@ async def process_reg_password(message: Message, state: FSMContext) -> None:
         return
 
     data = await state.get_data()
-    login = data["reg_login"]
+    login = (data.get("reg_login") or "").strip().lower()
+    if not login:
+        await state.clear()
+        await message.answer("Qaytadan ro‘yxatdan o‘tishni bosing:", reply_markup=auth_keyboard(lang))
+        return
+
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
     with sqlite3.connect(DB_PATH) as conn:
@@ -999,11 +1006,15 @@ async def start_login(message: Message, state: FSMContext) -> None:
     await message.answer(txt, reply_markup=cancel_inline_keyboard(lang))
 
 
-@router.message(AuthStates.login_username)
+@router.message(AuthStates.login_username, F.text)
 async def process_login_username(message: Message, state: FSMContext) -> None:
     uid = message.from_user.id if message.from_user else 0
     lang = _get_user_lang(uid)
     login = (message.text or "").strip().lower()
+    if not login:
+        await message.answer("Loginingizni kiriting:")
+        return
+
     await state.update_data(login_username=login)
     await state.set_state(AuthStates.login_password)
     txt = (
@@ -1016,7 +1027,7 @@ async def process_login_username(message: Message, state: FSMContext) -> None:
     await message.answer(txt)
 
 
-@router.message(AuthStates.login_password)
+@router.message(AuthStates.login_password, F.text)
 async def process_login_password(message: Message, state: FSMContext) -> None:
     uid = message.from_user.id if message.from_user else 0
     lang = _get_user_lang(uid)
@@ -1027,12 +1038,20 @@ async def process_login_password(message: Message, state: FSMContext) -> None:
     )
     password = (message.text or "").strip()
     data = await state.get_data()
-    login = data.get("login_username", "")
+    login = (data.get("login_username") or "").strip().lower()
 
     try:
         await message.delete()
     except Exception:
         pass
+
+    if not login or not password:
+        await state.clear()
+        await message.answer(
+            "❌ Login yoki parol noto‘g‘ri. Qaytadan kirish tugmasini bosing.",
+            reply_markup=auth_keyboard(lang),
+        )
+        return
 
     with sqlite3.connect(DB_PATH) as conn:
         row = conn.execute(
@@ -1657,12 +1676,10 @@ async def handle_webapp_data(message: Message, state: FSMContext) -> None:
 # ==================== WEBHOOK (AIOHTTP) ISHGA TUSHIRISH ====================
 
 async def _healthcheck(_request: web.Request) -> web.Response:
-    # Hosting health-check so'rovlari uchun tezkor 200 OK javob
     return web.Response(text="OK")
 
 
 def _build_storage() -> Any:
-    # Bir nechta replika ishlaganda REDIS_URL orqali umumiy FSM holatini saqlash
     redis_url = os.getenv("REDIS_URL", "").strip()
     if redis_url:
         from aiogram.fsm.storage.redis import RedisStorage
@@ -1672,7 +1689,6 @@ def _build_storage() -> Any:
 
 
 async def on_startup(bot: Bot) -> None:
-    # Bot ishga tushganda maxfiy token bilan webhook o'rnatish va kutilayotgan update'larni tozalash
     webhook_url = f"{BASE_URL}{WEBHOOK_PATH}"
     await bot.set_webhook(
         url=webhook_url,
@@ -1683,7 +1699,6 @@ async def on_startup(bot: Bot) -> None:
 
 
 def main() -> None:
-    # Bazani tayyorlash, Bot va Dispatcher'ni webhook rejimida sozlash
     _init_db()
     with tempfile.TemporaryDirectory():
         pass
@@ -1701,7 +1716,6 @@ def main() -> None:
     app.router.add_get("/", _healthcheck)
     app.router.add_get("/health", _healthcheck)
 
-    # Telegram webhook so'rovlarini secret_token orqali tekshirib qabul qilish
     SimpleRequestHandler(
         dispatcher=dp,
         bot=bot,
@@ -1709,7 +1723,6 @@ def main() -> None:
     ).register(app, path=WEBHOOK_PATH)
     setup_application(app, dp, bot=bot)
 
-    # PORT o'zgaruvchisini muhitdan o'qib, aiohttp web serverni ishga tushirish
     port = int(os.environ.get("PORT", 8080))
     logger.info("GeoKadastr Pro webhook server 0.0.0.0:%s da ishga tushmoqda...", port)
     web.run_app(app, host="0.0.0.0", port=port)
