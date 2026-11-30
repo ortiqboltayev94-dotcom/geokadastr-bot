@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
 import html
 import importlib
 import io
@@ -10,7 +9,6 @@ import json
 import logging
 import os
 import re
-import secrets
 import sqlite3
 import tempfile
 import urllib.error
@@ -138,6 +136,7 @@ ALL_LANG_BTNS = {v["lang_btn"] for v in MENU_LABELS.values()}
 ONBOARDING_BUTTONS: dict[str, list[tuple[str, str]]] = {
     "uz": [
         ("🎓 Talaba", "onboard:student"),
+        ("👨‍🏫 Ustoz / O‘qituvchi", "onboard:teacher"),
         ("📐 Kadastr / Geodeziya", "onboard:cadastre"),
         ("🛰 GIS / Kosmik tahlil", "onboard:gis"),
         ("🏢 Tadbirkor / Yer egasi", "onboard:business"),
@@ -145,6 +144,7 @@ ONBOARDING_BUTTONS: dict[str, list[tuple[str, str]]] = {
     ],
     "ru": [
         ("🎓 Студент", "onboard:student"),
+        ("👨‍🏫 Преподаватель / Наставник", "onboard:teacher"),
         ("📐 Кадастр / Геодезия", "onboard:cadastre"),
         ("🛰 ГИС / ДЗЗ", "onboard:gis"),
         ("🏢 Предприниматель", "onboard:business"),
@@ -152,6 +152,7 @@ ONBOARDING_BUTTONS: dict[str, list[tuple[str, str]]] = {
     ],
     "en": [
         ("🎓 Student", "onboard:student"),
+        ("👨‍🏫 Teacher / Professor", "onboard:teacher"),
         ("📐 Cadastre / Geodesy", "onboard:cadastre"),
         ("🛰 GIS / Remote Sensing", "onboard:gis"),
         ("🏢 Business / Landowner", "onboard:business"),
@@ -165,6 +166,11 @@ ONBOARDING_REPLIES: dict[str, dict[str, str]] = {
             "🎓 <b>Keling, talaba do‘stim — sessiya va kurs ishlari yaqinlashganda eng kerakli hamroh topildi!</b>\n"
             "Koordinata, azimut, DXF/SHP/KML konvertatsiya yoki AI tushuntirish kerak bo‘lsa, "
             "xuddi yaqin kursdoshdek yordam beraman. Qaysi vazifadan boshlaymiz?"
+        ),
+        "teacher": (
+            "👨‍🏫 <b>Assalomu alaykum, hurmatli ustoz — ilm va tajriba ulashuvchi inson tashrifidan mamnunmiz!</b>\n"
+            "Talabalar bilan amaliy mashg‘ulotlar, geodezik hisob-kitoblar, xarita va fazoviy ma’lumotlar "
+            "konvertatsiyasida ishonchli yordamchi bo‘lishga tayyorman."
         ),
         "cadastre": (
             "📐 <b>Keling, dala va kamera ustasi — RTK, kompas va kadastr tili bilan gaplashamiz!</b>\n"
@@ -189,6 +195,10 @@ ONBOARDING_REPLIES: dict[str, dict[str, str]] = {
             "🎓 <b>Добро пожаловать, студент — лучший помощник для курсовых, диплома и практики уже здесь!</b>\n"
             "Координаты, азимут, конвертация DXF/SHP/KML и AI-эксперт всегда под рукой."
         ),
+        "teacher": (
+            "👨‍🏫 <b>Здравствуйте, уважаемый преподаватель — рады приветствовать наставника и учёного!</b>\n"
+            "Готов помогать в практических занятиях, геодезических расчётах и работе с пространственными данными."
+        ),
         "cadastre": (
             "📐 <b>Приветствую, мастер поля и камералки — говорим на языке RTK, координат и кадастра!</b>\n"
             "Готов помочь с расчетами, границами и конвертацией геоданных."
@@ -210,6 +220,10 @@ ONBOARDING_REPLIES: dict[str, dict[str, str]] = {
         "student": (
             "🎓 <b>Welcome, student — your ultimate companion for coursework, thesis, and fieldwork is ready!</b>\n"
             "Coordinates, azimuth, DXF/SHP/KML conversion, and AI guidance are right here."
+        ),
+        "teacher": (
+            "👨‍🏫 <b>Welcome, respected educator — honored to support your teaching and research!</b>\n"
+            "Ready to assist with lab exercises, geodetic calculations, and spatial format conversions."
         ),
         "cadastre": (
             "📐 <b>Welcome, field & office specialist — speaking the language of RTK, boundaries, and cadastre!</b>\n"
