@@ -755,25 +755,16 @@ def _call_ai_expert(
 
 
 def _merge_pdfs_bytes(pdf_chunks: list[bytes]) -> bytes:
-    from pypdf import PdfMerger, PdfReader, PdfWriter
+    from pypdf import PdfReader, PdfWriter
 
-    try:
-        writer = PdfWriter()
-        for chunk in pdf_chunks:
-            reader = PdfReader(io.BytesIO(chunk))
-            for page in reader.pages:
-                writer.add_page(page)
-        out = io.BytesIO()
-        writer.write(out)
-        return out.getvalue()
-    except Exception:
-        merger = PdfMerger()
-        for chunk in pdf_chunks:
-            merger.append(io.BytesIO(chunk))
-        out = io.BytesIO()
-        merger.write(out)
-        merger.close()
-        return out.getvalue()
+    writer = PdfWriter()
+    for chunk in pdf_chunks:
+        reader = PdfReader(io.BytesIO(chunk))
+        for page in reader.pages:
+            writer.add_page(page)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
 
 
 # ==================== /START -> TIL -> LOGIN -> KREATIV TANISHUV ====================
