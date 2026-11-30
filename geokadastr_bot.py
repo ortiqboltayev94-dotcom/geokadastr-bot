@@ -1273,13 +1273,25 @@ async def cmd_status(message: Message) -> None:
 
 @router.callback_query(F.data == "cancel_action")
 async def cb_cancel(callback: CallbackQuery, state: FSMContext) -> None:
+    # Faqat joriy amal holatini bekor qilamiz, til va akkaunt holatini saqlaymiz
     await state.clear()
     uid = callback.from_user.id if callback.from_user else 0
     lang = _get_user_lang(uid)
     kb = main_menu_keyboard(lang) if _get_logged_in_login(uid) else auth_keyboard(lang)
+    msg = (
+        "Действие отменено. Выберите пункт меню:"
+        if lang == "ru"
+        else "Action cancelled. Choose a menu item:"
+        if lang == "en"
+        else "Amal bekor qilindi. Asosiy menyudasiz:"
+    )
     if callback.message:
-        await callback.message.answer("Amal bekor qilindi.", reply_markup=kb)
-    await callback.answer()
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        await callback.message.answer(msg, reply_markup=kb)
+    await callback.answer("Bekor qilindi")
 
 
 @router.message(F.location)
