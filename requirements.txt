@@ -15,3 +15,5 @@ geopy
 Pillow
 pypdf
 ezdxf>=1.1.0
+pyshp>=2.3.1
+shapely>=2.0.0
