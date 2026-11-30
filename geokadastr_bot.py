@@ -78,6 +78,159 @@ router = Router()
 _CHAT_HISTORY: dict[int, list[dict[str, str]]] = {}
 
 
+# ==================== TIL VA KREATIV TANISHUV MATNLARI ====================
+
+MENU_LABELS: dict[str, dict[str, str]] = {
+    "uz": {
+        "addr_to_coord": "🔍 Manzil → Koordinata",
+        "coord_to_addr": "📍 Koordinata → Manzil",
+        "dist": "📏 Masofa va Azimut",
+        "ai": "🤖 AI Kadastr Ekspert",
+        "converter": "🔄 CAD / SHP / KML Konvertor",
+        "pdf": "📄 PDF Birlashtirish",
+        "webapp": "🗺 GeoKadastr Pro Mini App",
+        "info": "ℹ️ Ma'lumot",
+        "logout": "🚪 Chiqish",
+        "login_btn": "🔐 Kirish (Login)",
+        "reg_btn": "📝 Ro'yxatdan o'tish",
+    },
+    "ru": {
+        "addr_to_coord": "🔍 Адрес → Координаты",
+        "coord_to_addr": "📍 Координаты → Адрес",
+        "dist": "📏 Расстояние и Азимут",
+        "ai": "🤖 AI Кадастр Эксперт",
+        "converter": "🔄 Конвертер CAD / SHP / KML",
+        "pdf": "📄 Объединить PDF",
+        "webapp": "🗺 GeoKadastr Pro Mini App",
+        "info": "ℹ️ Информация",
+        "logout": "🚪 Выйти",
+        "login_btn": "🔐 Вход (Логин)",
+        "reg_btn": "📝 Регистрация",
+    },
+    "en": {
+        "addr_to_coord": "🔍 Address → Coordinates",
+        "coord_to_addr": "📍 Coordinates → Address",
+        "dist": "📏 Distance & Bearing",
+        "ai": "🤖 AI Cadastre Expert",
+        "converter": "🔄 CAD / SHP / KML Converter",
+        "pdf": "📄 Merge PDF",
+        "webapp": "🗺 GeoKadastr Pro Mini App",
+        "info": "ℹ️ Info",
+        "logout": "🚪 Logout",
+        "login_btn": "🔐 Login",
+        "reg_btn": "📝 Register",
+    },
+}
+
+ALL_LOGIN_BTNS = {v["login_btn"] for v in MENU_LABELS.values()}
+ALL_REG_BTNS = {v["reg_btn"] for v in MENU_LABELS.values()}
+ALL_LOGOUT_BTNS = {v["logout"] for v in MENU_LABELS.values()}
+ALL_ADDR_TO_COORD_BTNS = {v["addr_to_coord"] for v in MENU_LABELS.values()}
+ALL_COORD_TO_ADDR_BTNS = {v["coord_to_addr"] for v in MENU_LABELS.values()}
+ALL_DIST_BTNS = {v["dist"] for v in MENU_LABELS.values()}
+ALL_AI_BTNS = {v["ai"] for v in MENU_LABELS.values()}
+ALL_CONVERTER_BTNS = {v["converter"] for v in MENU_LABELS.values()}
+ALL_PDF_BTNS = {v["pdf"] for v in MENU_LABELS.values()}
+ALL_INFO_BTNS = {v["info"] for v in MENU_LABELS.values()} | {"ℹ️ Ma'lumot / VIP"}
+
+ONBOARDING_BUTTONS: dict[str, list[tuple[str, str]]] = {
+    "uz": [
+        ("🎓 Talaba", "onboard:student"),
+        ("📐 Kadastr / Geodeziya", "onboard:cadastre"),
+        ("🛰 GIS / Kosmik tahlil", "onboard:gis"),
+        ("🏢 Tadbirkor / Yer egasi", "onboard:business"),
+        ("🧭 Shunchaki mehmon", "onboard:guest"),
+    ],
+    "ru": [
+        ("🎓 Студент", "onboard:student"),
+        ("📐 Кадастр / Геодезия", "onboard:cadastre"),
+        ("🛰 ГИС / ДЗЗ", "onboard:gis"),
+        ("🏢 Предприниматель", "onboard:business"),
+        ("🧭 Просто гость", "onboard:guest"),
+    ],
+    "en": [
+        ("🎓 Student", "onboard:student"),
+        ("📐 Cadastre / Geodesy", "onboard:cadastre"),
+        ("🛰 GIS / Remote Sensing", "onboard:gis"),
+        ("🏢 Business / Landowner", "onboard:business"),
+        ("🧭 Just visiting", "onboard:guest"),
+    ],
+}
+
+ONBOARDING_REPLIES: dict[str, dict[str, str]] = {
+    "uz": {
+        "student": (
+            "🎓 <b>Keling, talaba do‘stim — sessiya va kurs ishlari yaqinlashganda eng kerakli hamroh topildi!</b>\n"
+            "Koordinata, azimut, DXF/SHP/KML konvertatsiya yoki AI tushuntirish kerak bo‘lsa, "
+            "xuddi yaqin kursdoshdek yordam beraman. Qaysi vazifadan boshlaymiz?"
+        ),
+        "cadastre": (
+            "📐 <b>Keling, dala va kamera ustasi — RTK, kompas va kadastr tili bilan gaplashamiz!</b>\n"
+            "Maydon, chegara, koordinata, CAD/SHP/KML almashinuvi va kadastr masalalarida "
+            "aniq hisob-kitob bilan xizmatdaman."
+        ),
+        "gis": (
+            "🛰 <b>Keling, fazoviy tahlilchi — sun’iy yo‘ldosh va vektor qatlamlar olamiga xush kelibsiz!</b>\n"
+            "GeoJSON, SHP, KML konvertatsiya, fazoviy tahlil va AI maslahatlar bo‘yicha birga ishlaymiz."
+        ),
+        "business": (
+            "🏢 <b>Keling, ishbilarmon — vaqt oltin, ortiqcha ovoragarchiliksiz aniq natijaga o‘tamiz!</b>\n"
+            "Joy koordinatasi, manzil tekshiruvi, PDF hujjat birlashtirish yoki tezkor tahlil uchun tayyorman."
+        ),
+        "guest": (
+            "🧭 <b>Keling, qadrdon mehmon — xaritada adashmasdan to‘g‘ri manzilga keldingiz!</b>\n"
+            "Pastdagi menyudan xohlagan bo‘limni tanlab, imkoniyatlarni sinab ko‘ring."
+        ),
+    },
+    "ru": {
+        "student": (
+            "🎓 <b>Добро пожаловать, студент — лучший помощник для курсовых, диплома и практики уже здесь!</b>\n"
+            "Координаты, азимут, конвертация DXF/SHP/KML и AI-эксперт всегда под рукой."
+        ),
+        "cadastre": (
+            "📐 <b>Приветствую, мастер поля и камералки — говорим на языке RTK, координат и кадастра!</b>\n"
+            "Готов помочь с расчетами, границами и конвертацией геоданных."
+        ),
+        "gis": (
+            "🛰 <b>Добро пожаловать, ГИС-аналитик — мир спутников и векторных слоев открыт!</b>\n"
+            "Конвертация форматов, координаты и AI-поддержка к вашим услугам."
+        ),
+        "business": (
+            "🏢 <b>Добро пожаловать — экономим время и сразу переходим к точному результату!</b>\n"
+            "Проверка координат, объединение PDF и быстрый анализ готовы к работе."
+        ),
+        "guest": (
+            "🧭 <b>Добро пожаловать, гость — вы попали точно по координатам!</b>\n"
+            "Выберите любой раздел в меню ниже и протестируйте возможности бота."
+        ),
+    },
+    "en": {
+        "student": (
+            "🎓 <b>Welcome, student — your ultimate companion for coursework, thesis, and fieldwork is ready!</b>\n"
+            "Coordinates, azimuth, DXF/SHP/KML conversion, and AI guidance are right here."
+        ),
+        "cadastre": (
+            "📐 <b>Welcome, field & office specialist — speaking the language of RTK, boundaries, and cadastre!</b>\n"
+            "Ready for precise geodetic calculations and format conversions."
+        ),
+        "gis": (
+            "🛰 <b>Welcome, spatial analyst — step into satellite imagery and vector layers!</b>\n"
+            "Format conversions, coordinate lookups, and AI workflows are at your service."
+        ),
+        "business": (
+            "🏢 <b>Welcome — time is valuable, let's get straight to accurate results!</b>\n"
+            "Location checks, PDF merging, and quick spatial tools are ready."
+        ),
+        "guest": (
+            "🧭 <b>Welcome, guest — you landed on the exact coordinates!</b>\n"
+            "Explore any tool from the menu below."
+        ),
+    },
+}
+
+
+# ==================== PAROL XAVFSIZLIGI VA SQLITE BAZA ====================
+
 def _hash_password(password: str, salt: str | None = None) -> str:
     salt = salt or secrets.token_hex(8)
     digest = hashlib.sha256(f"{salt}:{password}".encode("utf-8")).hexdigest()
@@ -102,10 +255,15 @@ def _init_db() -> None:
                 username TEXT,
                 starts_count INTEGER NOT NULL DEFAULT 1,
                 first_seen TEXT NOT NULL,
-                last_seen TEXT NOT NULL
+                last_seen TEXT NOT NULL,
+                lang TEXT NOT NULL DEFAULT 'uz'
             )
             """
         )
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()]
+        if "lang" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'uz'")
+
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS accounts (
@@ -129,8 +287,8 @@ def _record_user_start(user_id: int, first_name: str, username: str) -> tuple[bo
         if row is None:
             conn.execute(
                 """
-                INSERT INTO users (user_id, first_name, username, starts_count, first_seen, last_seen)
-                VALUES (?, ?, ?, 1, ?, ?)
+                INSERT INTO users (user_id, first_name, username, starts_count, first_seen, last_seen, lang)
+                VALUES (?, ?, ?, 1, ?, ?, 'uz')
                 """,
                 (user_id, first_name, username, now_str, now_str),
             )
@@ -150,6 +308,22 @@ def _record_user_start(user_id: int, first_name: str, username: str) -> tuple[bo
         return False, new_count
 
 
+def _get_user_lang(user_id: int) -> str:
+    if not user_id:
+        return "uz"
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute("SELECT lang FROM users WHERE user_id = ?", (user_id,)).fetchone()
+    return str(row[0]) if row and row[0] in ("uz", "ru", "en") else "uz"
+
+
+def _set_user_lang(user_id: int, lang: str) -> None:
+    if not user_id or lang not in ("uz", "ru", "en"):
+        return
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute("UPDATE users SET lang = ? WHERE user_id = ?", (lang, user_id))
+        conn.commit()
+
+
 def _get_logged_in_login(user_id: int) -> str | None:
     if not user_id:
         return None
@@ -167,7 +341,7 @@ def _get_recent_users(limit: int = 50) -> tuple[int, list[tuple[Any, ...]]]:
         total = int(total_row[0]) if total_row else 0
         rows = conn.execute(
             """
-            SELECT u.user_id, u.first_name, u.username, u.starts_count, u.last_seen, a.login
+            SELECT u.user_id, u.first_name, u.username, u.starts_count, u.last_seen, a.login, u.lang
             FROM users u
             LEFT JOIN accounts a ON a.telegram_user_id = u.user_id
             ORDER BY u.last_seen DESC
@@ -177,6 +351,8 @@ def _get_recent_users(limit: int = 50) -> tuple[int, list[tuple[Any, ...]]]:
         ).fetchall()
     return total, rows
 
+
+# ==================== FSM VA KLAVIATURALAR ====================
 
 class AuthStates(StatesGroup):
     reg_login = State()
@@ -194,61 +370,59 @@ class BotStates(StatesGroup):
     waiting_converter_file = State()
 
 
-def auth_keyboard() -> ReplyKeyboardMarkup:
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [
-                KeyboardButton(text="🔐 Kirish (Login)"),
-                KeyboardButton(text="📝 Ro'yxatdan o'tish"),
-            ]
-        ],
-        resize_keyboard=True,
-    )
-
-
-def main_menu_keyboard() -> ReplyKeyboardMarkup:
-    rows: list[list[KeyboardButton]] = [
-        [
-            KeyboardButton(text="🔍 Manzil → Koordinata"),
-            KeyboardButton(text="📍 Koordinata → Manzil"),
-        ],
-        [
-            KeyboardButton(text="📏 Masofa va Azimut"),
-            KeyboardButton(text="🤖 AI Kadastr Ekspert"),
-        ],
-        [
-            KeyboardButton(text="🔄 CAD / SHP / KML Konvertor"),
-            KeyboardButton(text="📄 PDF Birlashtirish"),
-        ],
-        [
-            KeyboardButton(text="ℹ️ Ma'lumot"),
-            KeyboardButton(text="🚪 Chiqish"),
-        ],
-    ]
-    if MINI_APP_URL.startswith("https://"):
-        rows.insert(
-            3,
-            [
-                KeyboardButton(
-                    text="🗺 GeoKadastr Pro Mini App",
-                    web_app=WebAppInfo(url=MINI_APP_URL),
-                )
-            ],
-        )
-    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
-
-
-def cancel_inline_keyboard() -> InlineKeyboardMarkup:
+def language_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="❌ Bekor qilish", callback_data="cancel_action")]
+            [
+                InlineKeyboardButton(text="🇺🇿 O'zbekcha", callback_data="set_lang:uz"),
+                InlineKeyboardButton(text="🇷🇺 Русский", callback_data="set_lang:ru"),
+                InlineKeyboardButton(text="🇬🇧 English", callback_data="set_lang:en"),
+            ]
         ]
     )
 
 
-def converter_format_keyboard(src_crs: str = "wgs84") -> InlineKeyboardMarkup:
+def onboarding_keyboard(lang: str = "uz") -> InlineKeyboardMarkup:
+    items = ONBOARDING_BUTTONS.get(lang, ONBOARDING_BUTTONS["uz"])
+    rows: list[list[InlineKeyboardButton]] = []
+    for i in range(0, len(items), 2):
+        pair = items[i : i + 2]
+        rows.append([InlineKeyboardButton(text=t, callback_data=cb) for t, cb in pair])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def auth_keyboard(lang: str = "uz") -> ReplyKeyboardMarkup:
+    L = MENU_LABELS.get(lang, MENU_LABELS["uz"])
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=L["login_btn"]), KeyboardButton(text=L["reg_btn"])]],
+        resize_keyboard=True,
+    )
+
+
+def main_menu_keyboard(lang: str = "uz") -> ReplyKeyboardMarkup:
+    L = MENU_LABELS.get(lang, MENU_LABELS["uz"])
+    rows: list[list[KeyboardButton]] = [
+        [KeyboardButton(text=L["addr_to_coord"]), KeyboardButton(text=L["coord_to_addr"])],
+        [KeyboardButton(text=L["dist"]), KeyboardButton(text=L["ai"])],
+        [KeyboardButton(text=L["converter"]), KeyboardButton(text=L["pdf"])],
+        [KeyboardButton(text=L["info"]), KeyboardButton(text=L["logout"])],
+    ]
+    if MINI_APP_URL.startswith("https://"):
+        rows.insert(3, [KeyboardButton(text=L["webapp"], web_app=WebAppInfo(url=MINI_APP_URL))])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
+
+def cancel_inline_keyboard(lang: str = "uz") -> InlineKeyboardMarkup:
+    label = "❌ Отмена" if lang == "ru" else "❌ Cancel" if lang == "en" else "❌ Bekor qilish"
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text=label, callback_data="cancel_action")]]
+    )
+
+
+def converter_format_keyboard(src_crs: str = "wgs84", lang: str = "uz") -> InlineKeyboardMarkup:
     wgs_mark = "✅ " if src_crs != "utm" else ""
     utm_mark = "✅ " if src_crs == "utm" else ""
+    cancel_lbl = "❌ Отмена" if lang == "ru" else "❌ Cancel" if lang == "en" else "❌ Bekor qilish"
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -262,22 +436,20 @@ def converter_format_keyboard(src_crs: str = "wgs84") -> InlineKeyboardMarkup:
                 InlineKeyboardButton(text="📊 CSV + WKT", callback_data="conv_out:csv"),
             ],
             [
-                InlineKeyboardButton(text=f"{wgs_mark}Kirish: WGS84", callback_data="conv_src:wgs84"),
-                InlineKeyboardButton(text=f"{utm_mark}Kirish: UTM 42N", callback_data="conv_src:utm"),
+                InlineKeyboardButton(text=f"{wgs_mark}WGS84", callback_data="conv_src:wgs84"),
+                InlineKeyboardButton(text=f"{utm_mark}UTM 42N", callback_data="conv_src:utm"),
             ],
             [
-                InlineKeyboardButton(text="❌ Bekor qilish", callback_data="cancel_action"),
+                InlineKeyboardButton(text=cancel_lbl, callback_data="cancel_action"),
             ],
         ]
     )
 
 
+# ==================== LOGIN TEKSHIRUVCHI MIDDLEWARE ====================
+
 class AuthMiddleware(BaseMiddleware):
-    ALLOWED_PUBLIC_TEXTS = {
-        "/start",
-        "🔐 Kirish (Login)",
-        "📝 Ro'yxatdan o'tish",
-    }
+    ALLOWED_PUBLIC_TEXTS = {"/start"} | ALL_LOGIN_BTNS | ALL_REG_BTNS
 
     async def __call__(
         self,
@@ -290,6 +462,7 @@ class AuthMiddleware(BaseMiddleware):
             text = (event.text or "").strip()
             state: FSMContext | None = data.get("state")
             current_state = await state.get_state() if state else None
+            lang = _get_user_lang(uid)
 
             if (
                 text in self.ALLOWED_PUBLIC_TEXTS
@@ -298,16 +471,21 @@ class AuthMiddleware(BaseMiddleware):
                 return await handler(event, data)
 
             if not _get_logged_in_login(uid):
-                await event.answer(
-                    "🔒 <b>Tizimga kirish talab etiladi.</b>\n\n"
-                    "Botdan foydalanish uchun avval o‘z <b>login va parolingiz</b> bilan kiring "
-                    "yoki yangi hisob oching:",
-                    reply_markup=auth_keyboard(),
+                msg_text = (
+                    "🔒 <b>Требуется вход в систему.</b>\nВойдите по логину и паролю или зарегистрируйтесь:"
+                    if lang == "ru"
+                    else "🔒 <b>Login required.</b>\nPlease sign in with your login & password or register:"
+                    if lang == "en"
+                    else "🔒 <b>Tizimga kirish talab etiladi.</b>\n"
+                    "Botdan foydalanish uchun avval o‘z <b>login va parolingiz</b> bilan kiring yoki ro‘yxatdan o‘ting:"
                 )
+                await event.answer(msg_text, reply_markup=auth_keyboard(lang))
                 return None
 
         return await handler(event, data)
 
+
+# ==================== GEODATA VA AI YORDAMCHILARI ====================
 
 def _append_history(user_id: int, role: str, content: str) -> None:
     items = _CHAT_HISTORY.setdefault(user_id, [])
@@ -400,14 +578,21 @@ def _call_gemini_api(
     user_text: str,
     image_bytes: bytes | None = None,
     history: list[dict[str, str]] | None = None,
+    lang: str = "uz",
 ) -> tuple[str | None, str | None]:
     if not GEMINI_API_KEY:
         return None, "GEMINI_API_KEY kiritilmagan"
 
+    lang_hint = (
+        "Javobni rus tilida bering."
+        if lang == "ru"
+        else "Answer in English."
+        if lang == "en"
+        else "Javoblarni aniq, tushunarli va o'zbek tilida bering."
+    )
     system_prompt = (
         "Siz geodeziya, kartografiya, yer kadastri va O'zbekiston yer "
-        "qonunchiligi bo'yicha tajribali AI ekspertsiz. Javoblarni aniq, "
-        "tushunarli va o'zbek tilida bering."
+        f"qonunchiligi bo'yicha tajribali AI ekspertsiz. {lang_hint}"
     )
     contents: list[dict[str, Any]] = []
     for msg in (history or [])[-10:]:
@@ -487,18 +672,25 @@ def _call_openai_api(
     user_text: str,
     image_bytes: bytes | None = None,
     history: list[dict[str, str]] | None = None,
+    lang: str = "uz",
 ) -> tuple[str | None, str | None]:
     if not OPENAI_API_KEY:
         return None, "OPENAI_API_KEY kiritilmagan"
 
     model = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
+    lang_hint = (
+        "Отвечайте на русском языке."
+        if lang == "ru"
+        else "Answer in English."
+        if lang == "en"
+        else "Javoblarni aniq, tushunarli va o'zbek tilida bering."
+    )
     messages: list[dict[str, Any]] = [
         {
             "role": "system",
             "content": (
                 "Siz geodeziya, kartografiya, yer kadastri va O'zbekiston yer "
-                "qonunchiligi bo'yicha tajribali AI ekspertsiz. Javoblarni aniq, "
-                "tushunarli va o'zbek tilida bering."
+                f"qonunchiligi bo'yicha tajribali AI ekspertsiz. {lang_hint}"
             ),
         }
     ]
@@ -508,7 +700,7 @@ def _call_openai_api(
 
     prompt = (user_text or "").strip() or "Assalomu alaykum!"
     if image_bytes:
-        prompt = f"{prompt}\n[Foydalanuvchi rasm yubordi]"
+        prompt = f"{prompt}\n[Image attached]"
     messages.append({"role": "user", "content": prompt})
 
     payload = json.dumps(
@@ -543,12 +735,13 @@ def _call_ai_expert(
     user_text: str,
     image_bytes: bytes | None = None,
     history: list[dict[str, str]] | None = None,
+    lang: str = "uz",
 ) -> str:
-    gem_ans, gem_err = _call_gemini_api(user_text, image_bytes=image_bytes, history=history)
+    gem_ans, gem_err = _call_gemini_api(user_text, image_bytes=image_bytes, history=history, lang=lang)
     if gem_ans:
         return gem_ans
 
-    oa_ans, oa_err = _call_openai_api(user_text, image_bytes=image_bytes, history=history)
+    oa_ans, oa_err = _call_openai_api(user_text, image_bytes=image_bytes, history=history, lang=lang)
     if oa_ans:
         return oa_ans
 
@@ -578,27 +771,20 @@ def _merge_pdfs_bytes(pdf_chunks: list[bytes]) -> bytes:
         return out.getvalue()
 
 
+# ==================== /START -> TIL -> LOGIN -> KREATIV TANISHUV ====================
+
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext) -> None:
     await state.clear()
     user = message.from_user
     uid = user.id if user else 0
-    first_name = user.first_name if user and user.first_name else "Foydalanuvchi"
+    first_name = user.first_name if user and user.first_name else "Do‘stim"
     username = f"@{user.username}" if user and user.username else "username yo'q"
 
     is_new = False
     starts_count = 1
     if uid:
         is_new, starts_count = _record_user_start(uid, first_name, username)
-
-    logger.info(
-        "/start -> id=%s | name=%s | username=%s | new=%s | count=%s",
-        uid,
-        first_name,
-        username,
-        is_new,
-        starts_count,
-    )
 
     if ADMIN_ID and uid and uid != ADMIN_ID:
         try:
@@ -613,58 +799,124 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
         except Exception as exc:
             logger.warning("Adminga /start xabarini yuborishda xato: %s", exc)
 
-    logged_login = _get_logged_in_login(uid)
-    if not logged_login:
-        await message.answer(
-            f"Assalomu alaykum, <b>{html.escape(first_name)}</b>!\n\n"
-            "<b>GeoKadastr Pro</b> tizimiga kirish uchun o‘z <b>login va parolingiz</b> bilan kiring "
-            "yoki yangi hisob ro‘yxatdan o‘tkazing:",
-            reply_markup=auth_keyboard(),
-        )
-        return
-
     await message.answer(
-        f"Assalomu alaykum, <b>{html.escape(first_name)}</b>!\n"
-        f"• Hisob: <code>{html.escape(logged_login)}</code>\n\n"
-        "Kerakli bo‘limni pastdagi menyudan tanlang:",
-        reply_markup=main_menu_keyboard(),
+        f"Assalomu alaykum, <b>{html.escape(first_name)}</b>!\n\n"
+        "Avval tilni tanlang — shundan keyin barcha menyular tanlangan tilda ishlaydi:",
+        reply_markup=language_keyboard(),
     )
 
 
+@router.callback_query(F.data.startswith("set_lang:"))
+async def cb_set_lang(callback: CallbackQuery) -> None:
+    lang = callback.data.split(":", 1)[1]
+    uid = callback.from_user.id if callback.from_user else 0
+    first_name = (
+        callback.from_user.first_name
+        if callback.from_user and callback.from_user.first_name
+        else "Do‘stim"
+    )
+    _set_user_lang(uid, lang)
+    logged_login = _get_logged_in_login(uid)
+
+    if callback.message:
+        try:
+            await callback.message.delete()
+        except Exception:
+            pass
+
+        if not logged_login:
+            auth_prompt = (
+                "🔒 <b>Авторизация:</b> войдите с логином и паролем или зарегистрируйтесь:"
+                if lang == "ru"
+                else "🔒 <b>Sign in:</b> enter your login & password or create a new account:"
+                if lang == "en"
+                else "🔒 <b>Tizimga kirish:</b> login va parolingiz bilan kiring yoki yangi hisob oching:"
+            )
+            await callback.message.answer(auth_prompt, reply_markup=auth_keyboard(lang))
+        else:
+            onboard_prompt = (
+                f"👋 Привет, <b>{html.escape(first_name)}</b>! Давайте познакомимся — кто вы по направлению?"
+                if lang == "ru"
+                else f"👋 Hi, <b>{html.escape(first_name)}</b>! Let's get acquainted — what describes you best?"
+                if lang == "en"
+                else f"👋 Keling, <b>{html.escape(first_name)}</b>! Tanishib olaylik — siz qaysi yo‘nalishdansiz?"
+            )
+            menu_ready = (
+                f"✅ Язык выбран · Аккаунт: <code>{html.escape(logged_login)}</code>"
+                if lang == "ru"
+                else f"✅ Language saved · Account: <code>{html.escape(logged_login)}</code>"
+                if lang == "en"
+                else f"✅ Til tanlandi · Hisob: <code>{html.escape(logged_login)}</code>"
+            )
+            await callback.message.answer(onboard_prompt, reply_markup=onboarding_keyboard(lang))
+            await callback.message.answer(menu_ready, reply_markup=main_menu_keyboard(lang))
+
+    await callback.answer("OK")
+
+
+@router.callback_query(F.data.startswith("onboard:"))
+async def cb_onboarding(callback: CallbackQuery) -> None:
+    role = callback.data.split(":", 1)[1]
+    uid = callback.from_user.id if callback.from_user else 0
+    lang = _get_user_lang(uid)
+    reply_text = ONBOARDING_REPLIES.get(lang, ONBOARDING_REPLIES["uz"]).get(role)
+    if not reply_text:
+        await callback.answer("OK")
+        return
+
+    if callback.message:
+        try:
+            await callback.message.edit_text(reply_text)
+        except Exception:
+            await callback.message.answer(reply_text)
+    await callback.answer("👍")
+
+
 @router.message(Command("logout"))
-@router.message(F.text == "🚪 Chiqish")
+@router.message(F.text.in_(ALL_LOGOUT_BTNS))
 async def cmd_logout(message: Message, state: FSMContext) -> None:
     await state.clear()
     uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute(
             "UPDATE accounts SET telegram_user_id = NULL WHERE telegram_user_id = ?",
             (uid,),
         )
         conn.commit()
-    await message.answer(
-        "Hisobdan chiqdingiz. Qayta kirish uchun login va parolingizni kiriting:",
-        reply_markup=auth_keyboard(),
+    txt = (
+        "Вы вышли из аккаунта. Введите логин и пароль для входа:"
+        if lang == "ru"
+        else "Logged out. Enter your login and password to sign in again:"
+        if lang == "en"
+        else "Hisobdan chiqdingiz. Qayta kirish uchun login va parolingizni kiriting:"
     )
+    await message.answer(txt, reply_markup=auth_keyboard(lang))
 
 
-@router.message(F.text == "📝 Ro'yxatdan o'tish")
+@router.message(F.text.in_(ALL_REG_BTNS))
 async def start_register(message: Message, state: FSMContext) -> None:
     await state.clear()
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     await state.set_state(AuthStates.reg_login)
-    await message.answer(
-        "Yangi <b>login</b> kiriting (4–24 ta lotin harfi, raqam yoki <code>_</code>, masalan: <code>ortiq_geo</code>):",
-        reply_markup=cancel_inline_keyboard(),
+    txt = (
+        "Введите новый <b>логин</b> (4–24 символа: латиница, цифры или <code>_</code>):"
+        if lang == "ru"
+        else "Enter a new <b>login</b> (4–24 chars: letters, numbers, or <code>_</code>):"
+        if lang == "en"
+        else "Yangi <b>login</b> kiriting (4–24 ta lotin harfi, raqam yoki <code>_</code>, masalan: <code>ortiq_geo</code>):"
     )
+    await message.answer(txt, reply_markup=cancel_inline_keyboard(lang))
 
 
 @router.message(AuthStates.reg_login)
 async def process_reg_login(message: Message, state: FSMContext) -> None:
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     login = (message.text or "").strip().lower()
     if not re.fullmatch(r"[a-z0-9_]{4,24}", login):
-        await message.answer(
-            "Login faqat kichik lotin harflari, raqam yoki <code>_</code> dan iborat (4–24 belgi) bo‘lishi kerak."
-        )
+        await message.answer("Login: 4–24 ta belgi (<code>a-z</code>, <code>0-9</code>, <code>_</code>).")
         return
 
     with sqlite3.connect(DB_PATH) as conn:
@@ -675,11 +927,25 @@ async def process_reg_login(message: Message, state: FSMContext) -> None:
 
     await state.update_data(reg_login=login)
     await state.set_state(AuthStates.reg_password)
-    await message.answer("Endi <b>parol</b> kiriting (kamida 4 ta belgi):")
+    txt = (
+        "Теперь введите <b>пароль</b> (минимум 4 символа):"
+        if lang == "ru"
+        else "Now enter a <b>password</b> (at least 4 characters):"
+        if lang == "en"
+        else "Endi <b>parol</b> kiriting (kamida 4 ta belgi):"
+    )
+    await message.answer(txt)
 
 
 @router.message(AuthStates.reg_password)
 async def process_reg_password(message: Message, state: FSMContext) -> None:
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
+    first_name = (
+        message.from_user.first_name
+        if message.from_user and message.from_user.first_name
+        else "Do‘stim"
+    )
     password = (message.text or "").strip()
     if len(password) < 4:
         await message.answer("Parol kamida 4 ta belgidan iborat bo‘lsin:")
@@ -687,14 +953,10 @@ async def process_reg_password(message: Message, state: FSMContext) -> None:
 
     data = await state.get_data()
     login = data["reg_login"]
-    uid = message.from_user.id if message.from_user else 0
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
     with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
-            "UPDATE accounts SET telegram_user_id = NULL WHERE telegram_user_id = ?",
-            (uid,),
-        )
+        conn.execute("UPDATE accounts SET telegram_user_id = NULL WHERE telegram_user_id = ?", (uid,))
         conn.execute(
             "INSERT INTO accounts (login, password_hash, telegram_user_id, created_at) VALUES (?, ?, ?, ?)",
             (login, _hash_password(password), uid, now_str),
@@ -708,34 +970,61 @@ async def process_reg_password(message: Message, state: FSMContext) -> None:
 
     await state.clear()
     await message.answer(
-        f"✅ Ro‘yxatdan o‘tish yakunlandi!\n"
-        f"• Login: <code>{html.escape(login)}</code>\n"
-        "Endi botning barcha bo‘limlaridan foydalanishingiz mumkin:",
-        reply_markup=main_menu_keyboard(),
+        f"✅ Ro‘yxatdan o‘tish yakunlandi (<code>{html.escape(login)}</code>)!\n"
+        f"Keling, <b>{html.escape(first_name)}</b>, tanishib olaylik — siz kim sifatida kirdingiz?",
+        reply_markup=onboarding_keyboard(lang),
+    )
+    await message.answer(
+        "Asosiy menyu tayyor:",
+        reply_markup=main_menu_keyboard(lang),
     )
 
 
-@router.message(F.text == "🔐 Kirish (Login)")
+@router.message(F.text.in_(ALL_LOGIN_BTNS))
 async def start_login(message: Message, state: FSMContext) -> None:
     await state.clear()
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     await state.set_state(AuthStates.login_username)
-    await message.answer("Loginingizni kiriting:", reply_markup=cancel_inline_keyboard())
+    txt = (
+        "Введите ваш <b>логин</b>:"
+        if lang == "ru"
+        else "Enter your <b>login</b>:"
+        if lang == "en"
+        else "Loginingizni kiriting:"
+    )
+    await message.answer(txt, reply_markup=cancel_inline_keyboard(lang))
 
 
 @router.message(AuthStates.login_username)
 async def process_login_username(message: Message, state: FSMContext) -> None:
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     login = (message.text or "").strip().lower()
     await state.update_data(login_username=login)
     await state.set_state(AuthStates.login_password)
-    await message.answer("Parolingizni kiriting:")
+    txt = (
+        "Введите <b>пароль</b>:"
+        if lang == "ru"
+        else "Enter your <b>password</b>:"
+        if lang == "en"
+        else "Parolingizni kiriting:"
+    )
+    await message.answer(txt)
 
 
 @router.message(AuthStates.login_password)
 async def process_login_password(message: Message, state: FSMContext) -> None:
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
+    first_name = (
+        message.from_user.first_name
+        if message.from_user and message.from_user.first_name
+        else "Do‘stim"
+    )
     password = (message.text or "").strip()
     data = await state.get_data()
     login = data.get("login_username", "")
-    uid = message.from_user.id if message.from_user else 0
 
     try:
         await message.delete()
@@ -750,8 +1039,8 @@ async def process_login_password(message: Message, state: FSMContext) -> None:
         if not row or not _verify_password(password, str(row[0])):
             await state.clear()
             await message.answer(
-                "❌ Login yoki parol noto‘g‘ri. Qaytadan <b>🔐 Kirish (Login)</b> tugmasini bosing.",
-                reply_markup=auth_keyboard(),
+                "❌ Login yoki parol noto‘g‘ri. Qaytadan kirish tugmasini bosing.",
+                reply_markup=auth_keyboard(lang),
             )
             return
 
@@ -761,10 +1050,17 @@ async def process_login_password(message: Message, state: FSMContext) -> None:
 
     await state.clear()
     await message.answer(
-        f"✅ Xush kelibsiz, <code>{html.escape(login)}</code>!",
-        reply_markup=main_menu_keyboard(),
+        f"✅ Xush kelibsiz, <b>{html.escape(first_name)}</b> (<code>{html.escape(login)}</code>)!\n"
+        "Tanishib olaylik — qaysi yo‘nalish bo‘yicha kirdingiz?",
+        reply_markup=onboarding_keyboard(lang),
+    )
+    await message.answer(
+        "Asosiy menyu:",
+        reply_markup=main_menu_keyboard(lang),
     )
 
+
+# ==================== ADMIN BUYRUQLARI ====================
 
 @router.message(Command("adduser"))
 async def cmd_adduser(message: Message) -> None:
@@ -814,12 +1110,12 @@ async def cmd_users(message: Message) -> None:
         return
 
     lines = [f"<b>👥 Foydalanuvchilar (jami: {total} ta, oxirgi {len(rows)} ta):</b>\n"]
-    for idx, (u_id, f_name, u_name, cnt, last_seen, acc_login) in enumerate(rows, start=1):
+    for idx, (u_id, f_name, u_name, cnt, last_seen, acc_login, u_lang) in enumerate(rows, start=1):
         login_tag = f" · Login: <code>{html.escape(str(acc_login))}</code>" if acc_login else ""
         lines.append(
             f"{idx}. <b>{html.escape(str(f_name or '-'))}</b> "
             f"(<code>{html.escape(str(u_name or '-'))}</code>) · ID: <code>{u_id}</code>"
-            f"{login_tag} · <b>{cnt}</b>x · <i>{html.escape(str(last_seen))}</i>"
+            f"{login_tag} · [{html.escape(str(u_lang or 'uz'))}] · <b>{cnt}</b>x · <i>{html.escape(str(last_seen))}</i>"
         )
 
     text_out = "\n".join(lines)
@@ -827,9 +1123,13 @@ async def cmd_users(message: Message) -> None:
         await message.answer(text_out[start_idx : start_idx + 3900])
 
 
-@router.message(F.text == "🔄 CAD / SHP / KML Konvertor")
+# ==================== CAD / SHP / KML KONVERTOR ====================
+
+@router.message(F.text.in_(ALL_CONVERTER_BTNS))
 async def start_converter(message: Message, state: FSMContext) -> None:
     await state.clear()
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     await state.set_state(BotStates.waiting_converter_file)
     await state.update_data(conv_src_crs="wgs84")
     await message.answer(
@@ -837,27 +1137,31 @@ async def start_converter(message: Message, state: FSMContext) -> None:
         "Fayl yuboring: <code>.dxf</code> (CAD), <code>.zip</code> (SHP), "
         "<code>.kml</code>, <code>.kmz</code> yoki <code>.geojson</code>.\n"
         "Agar kiruvchi fayl metrik/UTM koordinatada bo‘lsa, pastdan avval "
-        "<b>Kirish: UTM 42N</b> ni tanlang.",
-        reply_markup=converter_format_keyboard("wgs84"),
+        "<b>UTM 42N</b> ni belgilang:",
+        reply_markup=converter_format_keyboard("wgs84", lang),
     )
 
 
 @router.callback_query(F.data.startswith("conv_src:"))
 async def cb_conv_src(callback: CallbackQuery, state: FSMContext) -> None:
     src = callback.data.split(":", 1)[1]
+    uid = callback.from_user.id if callback.from_user else 0
+    lang = _get_user_lang(uid)
     await state.update_data(conv_src_crs=src)
     label = "UTM 42N (metr)" if src == "utm" else "WGS84 (gradus)"
     if callback.message:
         try:
-            await callback.message.edit_reply_markup(reply_markup=converter_format_keyboard(src))
+            await callback.message.edit_reply_markup(reply_markup=converter_format_keyboard(src, lang))
         except Exception:
             pass
-    await callback.answer(f"Kirish CRS: {label}")
+    await callback.answer(f"CRS: {label}")
 
 
 @router.callback_query(F.data.startswith("conv_out:"))
 async def cb_conv_out(callback: CallbackQuery, state: FSMContext) -> None:
     target_fmt = callback.data.split(":", 1)[1]
+    uid = callback.from_user.id if callback.from_user else 0
+    lang = _get_user_lang(uid)
     data = await state.get_data()
     file_bytes: bytes | None = data.get("conv_file_bytes")
     file_name: str = data.get("conv_file_name") or "converted"
@@ -889,7 +1193,7 @@ async def cb_conv_out(callback: CallbackQuery, state: FSMContext) -> None:
         if callback.message:
             await callback.message.answer(
                 f"❌ Konvertatsiya xatosi: <code>{html.escape(str(exc))}</code>",
-                reply_markup=main_menu_keyboard(),
+                reply_markup=main_menu_keyboard(lang),
             )
         return
 
@@ -903,7 +1207,7 @@ async def cb_conv_out(callback: CallbackQuery, state: FSMContext) -> None:
                 f"• Obyektlar soni: <b>{len(feats)}</b> ta\n"
                 f"• Format: <code>{html.escape(target_fmt.upper())}</code>"
             ),
-            reply_markup=main_menu_keyboard(),
+            reply_markup=main_menu_keyboard(lang),
         )
 
 
@@ -912,6 +1216,8 @@ async def collect_converter_file(message: Message, state: FSMContext) -> None:
     doc = message.document
     if not doc:
         return
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     fname = doc.file_name or "input.dat"
     buf = io.BytesIO()
     await message.bot.download(doc, destination=buf)
@@ -921,43 +1227,42 @@ async def collect_converter_file(message: Message, state: FSMContext) -> None:
     await message.answer(
         f"📥 <b>{html.escape(fname)}</b> qabul qilindi.\n"
         "Endi qaysi formatga o‘tkazishni tanlang:",
-        reply_markup=converter_format_keyboard(src_crs),
+        reply_markup=converter_format_keyboard(src_crs, lang),
     )
 
+
+# ==================== QOLGAN ASOSIY BO'LIMLAR ====================
 
 @router.message(Command("help"))
 async def cmd_help(message: Message, state: FSMContext) -> None:
     await state.clear()
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     await message.answer(
-        "<b>Mavjud bo'limlar:</b>\n"
-        "• <b>🔍 Manzil → Koordinata</b> — hudud yoki manzil nomidan lat/lon topish\n"
-        "• <b>📍 Koordinata → Manzil</b> — <code>lat, lon</code> bo'yicha hududni aniqlash\n"
-        "• <b>📏 Masofa va Azimut</b> — ikki nuqta orasidagi masofa va azimut\n"
-        "• <b>🤖 AI Kadastr Ekspert</b> — kadastr, geodeziya va yer masalalari bo'yicha AI\n"
-        "• <b>🔄 CAD / SHP / KML Konvertor</b> — DXF, SHP (.zip), KML, KMZ, GeoJSON va CSV konvertatsiyasi\n"
-        "• <b>📄 PDF Birlashtirish</b> — bir nechta PDF faylni bitta hujjatga birlashtirish\n"
-        "• <b>📍 Lokatsiya yuborish</b> — xarita sxemasi va hududni avtomatik olish\n"
-        "• <b>🗺 GeoKadastr Pro Mini App</b> — interaktiv xarita va o'lchov vositasi\n"
-        "• <b>🚪 Chiqish</b> (<code>/logout</code>) — hisobdan chiqish",
-        reply_markup=main_menu_keyboard(),
+        "<b>GeoKadastr Pro — Buyruqlar va bo'limlar:</b>\n"
+        "• <code>/start</code> — til tanlash, tanishuv va menyuni yangilash\n"
+        "• <code>/logout</code> — hisobdan chiqish\n"
+        "• <code>/status</code> — tizim holati",
+        reply_markup=main_menu_keyboard(lang),
     )
 
 
 @router.message(Command("status"))
 async def cmd_status(message: Message) -> None:
     uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     logged_login = _get_logged_in_login(uid) or "-"
     has_geo_fn = callable(getattr(gu, "geocode_text_address", None))
     await message.answer(
         "<b>Bot holati:</b>\n"
-        f"• Faol login: <code>{html.escape(logged_login)}</code>\n"
+        f"• Faol login: <code>{html.escape(logged_login)}</code> (<code>{html.escape(lang)}</code>)\n"
         f"• <code>BOT_TOKEN</code>: {'✅ mavjud' if BOT_TOKEN else '❌ yo‘q'}\n"
         f"• <code>ADMIN_ID</code>: {'✅ ' + str(ADMIN_ID) if ADMIN_ID else '⚠️ kiritilmagan'}\n"
         f"• <code>GEMINI_API_KEY</code>: {'✅ mavjud' if GEMINI_API_KEY else '⚠️ kiritilmagan'}\n"
         f"• <code>OPENAI_API_KEY</code>: {'✅ mavjud' if OPENAI_API_KEY else '⚠️ kiritilmagan'}\n"
         f"• <code>MINI_APP_URL</code>: <code>{html.escape(MINI_APP_URL)}</code>\n"
         f"• <code>geocode_text_address</code>: {'✅ tayyor' if has_geo_fn else '❌ yo‘q'}",
-        reply_markup=main_menu_keyboard(),
+        reply_markup=main_menu_keyboard(lang),
     )
 
 
@@ -965,7 +1270,8 @@ async def cmd_status(message: Message) -> None:
 async def cb_cancel(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     uid = callback.from_user.id if callback.from_user else 0
-    kb = main_menu_keyboard() if _get_logged_in_login(uid) else auth_keyboard()
+    lang = _get_user_lang(uid)
+    kb = main_menu_keyboard(lang) if _get_logged_in_login(uid) else auth_keyboard(lang)
     if callback.message:
         await callback.message.answer("Amal bekor qilindi.", reply_markup=kb)
     await callback.answer()
@@ -974,6 +1280,8 @@ async def cb_cancel(callback: CallbackQuery, state: FSMContext) -> None:
 @router.message(F.location)
 async def handle_user_location(message: Message, state: FSMContext) -> None:
     await state.clear()
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     loc = message.location
     if not loc:
         return
@@ -1006,23 +1314,27 @@ async def handle_user_location(message: Message, state: FSMContext) -> None:
     await message.answer_photo(
         photo=photo_file,
         caption="\n".join(caption_lines),
-        reply_markup=main_menu_keyboard(),
+        reply_markup=main_menu_keyboard(lang),
     )
 
 
-@router.message(F.text == "🔍 Manzil → Koordinata")
+@router.message(F.text.in_(ALL_ADDR_TO_COORD_BTNS))
 async def ask_address_for_coord(message: Message, state: FSMContext) -> None:
     await state.clear()
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     await state.set_state(BotStates.waiting_address_to_coord)
     await message.answer(
         "Hudud yoki manzil nomini yuboring.\n"
         "Masalan: <code>Yakkabog' tumani</code>",
-        reply_markup=cancel_inline_keyboard(),
+        reply_markup=cancel_inline_keyboard(lang),
     )
 
 
 @router.message(BotStates.waiting_address_to_coord)
 async def handle_address_to_coord(message: Message, state: FSMContext) -> None:
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     query = (message.text or "").strip()
     if not query:
         await message.answer("Iltimos, manzil matnini yuboring.")
@@ -1032,7 +1344,7 @@ async def handle_address_to_coord(message: Message, state: FSMContext) -> None:
         await state.clear()
         await message.answer(
             "<code>geo_utils.py</code> ichida <code>geocode_text_address</code> topilmadi.",
-            reply_markup=main_menu_keyboard(),
+            reply_markup=main_menu_keyboard(lang),
         )
         return
 
@@ -1043,7 +1355,7 @@ async def handle_address_to_coord(message: Message, state: FSMContext) -> None:
     if not result:
         await message.answer(
             f"«<b>{html.escape(query)}</b>» bo'yicha koordinatalar topilmadi.",
-            reply_markup=main_menu_keyboard(),
+            reply_markup=main_menu_keyboard(lang),
         )
         return
 
@@ -1059,23 +1371,27 @@ async def handle_address_to_coord(message: Message, state: FSMContext) -> None:
         f"• Kenglik (Lat): <code>{lat:.6f}</code>\n"
         f"• Uzunlik (Lon): <code>{lon:.6f}</code>\n"
         f"• Manzil: {disp}",
-        reply_markup=main_menu_keyboard(),
+        reply_markup=main_menu_keyboard(lang),
     )
 
 
-@router.message(F.text == "📍 Koordinata → Manzil")
+@router.message(F.text.in_(ALL_COORD_TO_ADDR_BTNS))
 async def ask_coord_for_address(message: Message, state: FSMContext) -> None:
     await state.clear()
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     await state.set_state(BotStates.waiting_coord_to_address)
     await message.answer(
         "Koordinatalarni <code>lat, lon</code> ko'rinishida yuboring.\n"
         "Masalan: <code>38.9400, 66.7100</code>",
-        reply_markup=cancel_inline_keyboard(),
+        reply_markup=cancel_inline_keyboard(lang),
     )
 
 
 @router.message(BotStates.waiting_coord_to_address)
 async def handle_coord_to_address(message: Message, state: FSMContext) -> None:
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     raw = (message.text or "").strip()
     coords = gu.parse_coordinates(raw) if callable(getattr(gu, "parse_coordinates", None)) else []
     if not coords:
@@ -1096,7 +1412,7 @@ async def handle_coord_to_address(message: Message, state: FSMContext) -> None:
         await message.answer(
             f"Koordinata: <code>{lat:.6f}, {lon:.6f}</code>\n"
             f"Hudud: <b>{html.escape(str(region))}</b>",
-            reply_markup=main_menu_keyboard(),
+            reply_markup=main_menu_keyboard(lang),
         )
         return
 
@@ -1105,22 +1421,26 @@ async def handle_coord_to_address(message: Message, state: FSMContext) -> None:
         f"• Koordinata: <code>{lat:.6f}, {lon:.6f}</code>\n"
         f"• Hudud: <b>{html.escape(str(info.get('region') or 'Aniqlanmadi'))}</b>\n"
         f"• Manzil: {html.escape(str(info.get('display_name') or ''))}",
-        reply_markup=main_menu_keyboard(),
+        reply_markup=main_menu_keyboard(lang),
     )
 
 
-@router.message(F.text == "📏 Masofa va Azimut")
+@router.message(F.text.in_(ALL_DIST_BTNS))
 async def ask_distance_points(message: Message, state: FSMContext) -> None:
     await state.clear()
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     await state.set_state(BotStates.waiting_distance_points)
     await message.answer(
         "4 ta son yuboring: <code>lat1, lon1, lat2, lon2</code>",
-        reply_markup=cancel_inline_keyboard(),
+        reply_markup=cancel_inline_keyboard(lang),
     )
 
 
 @router.message(BotStates.waiting_distance_points)
 async def handle_distance_points(message: Message, state: FSMContext) -> None:
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", message.text or "")]
     if len(nums) < 4:
         await message.answer("Kamida 4 ta son kiriting: <code>lat1, lon1, lat2, lon2</code>")
@@ -1135,22 +1455,26 @@ async def handle_distance_points(message: Message, state: FSMContext) -> None:
         "<b>📏 Hisob-kitob natijasi:</b>\n"
         f"• Masofa: <b>{dist_m:,.2f} m</b> ({dist_m / 1000.0:,.3f} km)\n"
         f"• Azimut: <b>{bearing:.2f}°</b>",
-        reply_markup=main_menu_keyboard(),
+        reply_markup=main_menu_keyboard(lang),
     )
 
 
-@router.message(F.text == "🤖 AI Kadastr Ekspert")
+@router.message(F.text.in_(ALL_AI_BTNS))
 async def ask_ai_question(message: Message, state: FSMContext) -> None:
     await state.clear()
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     await state.set_state(BotStates.waiting_ai_question)
     await message.answer(
         "Kadastr, geodeziya yoki yer masalalari bo'yicha savolingizni yozing:",
-        reply_markup=cancel_inline_keyboard(),
+        reply_markup=cancel_inline_keyboard(lang),
     )
 
 
 @router.message(BotStates.waiting_ai_question)
 async def handle_ai_question(message: Message, state: FSMContext) -> None:
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     user_text = (message.text or message.caption or "").strip()
     image_bytes: bytes | None = None
 
@@ -1165,12 +1489,11 @@ async def handle_ai_question(message: Message, state: FSMContext) -> None:
         return
 
     wait_msg = await message.answer("🧠 AI javob tayyorlamoqda...")
-    uid = message.from_user.id if message.from_user else 0
     history = _get_history(uid)
 
     loop = asyncio.get_running_loop()
     answer_text = await loop.run_in_executor(
-        None, _call_ai_expert, user_text, image_bytes, history
+        None, _call_ai_expert, user_text, image_bytes, history, lang
     )
 
     _append_history(uid, "user", user_text or "[rasm]")
@@ -1186,18 +1509,20 @@ async def handle_ai_question(message: Message, state: FSMContext) -> None:
     for chunk_start in range(0, len(safe_text), 3900):
         await message.answer(
             safe_text[chunk_start : chunk_start + 3900],
-            reply_markup=main_menu_keyboard(),
+            reply_markup=main_menu_keyboard(lang),
         )
 
 
-@router.message(F.text == "📄 PDF Birlashtirish")
+@router.message(F.text.in_(ALL_PDF_BTNS))
 async def ask_pdf_files(message: Message, state: FSMContext) -> None:
     await state.clear()
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     await state.set_state(BotStates.waiting_pdf_merge)
     await state.update_data(pdfs=[])
     await message.answer(
         "Kamida 2 ta <b>PDF</b> fayl yuboring, keyin <code>/merge</code> deb yozing.",
-        reply_markup=cancel_inline_keyboard(),
+        reply_markup=cancel_inline_keyboard(lang),
     )
 
 
@@ -1223,6 +1548,8 @@ async def collect_pdf_file(message: Message, state: FSMContext) -> None:
 
 @router.message(BotStates.waiting_pdf_merge, Command("merge"))
 async def run_pdf_merge(message: Message, state: FSMContext) -> None:
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     data = await state.get_data()
     pdfs: list[dict[str, Any]] = list(data.get("pdfs") or [])
     if len(pdfs) < 2:
@@ -1239,18 +1566,19 @@ async def run_pdf_merge(message: Message, state: FSMContext) -> None:
     await message.answer_document(
         document=out_file,
         caption=f"✅ {len(pdfs)} ta PDF fayl birlashtirildi.",
-        reply_markup=main_menu_keyboard(),
+        reply_markup=main_menu_keyboard(lang),
     )
 
 
-@router.message(F.text.in_({"ℹ️ Ma'lumot", "ℹ️ Ma'lumot / VIP"}))
+@router.message(F.text.in_(ALL_INFO_BTNS))
 async def show_info(message: Message, state: FSMContext) -> None:
     await state.clear()
     uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     logged_login = _get_logged_in_login(uid) or "-"
     await message.answer(
         "<b>GeoKadastr Pro — Ma'lumot</b>\n"
-        f"• Faol hisob: <code>{html.escape(logged_login)}</code>\n"
+        f"• Faol hisob: <code>{html.escape(logged_login)}</code> · Til: <code>{html.escape(lang)}</code>\n"
         "• Manzil va koordinata aniqlash\n"
         "• Masofa, azimut va maydon hisoblash\n"
         "• Lokatsiya yuborilganda xarita sxemasi\n"
@@ -1258,20 +1586,22 @@ async def show_info(message: Message, state: FSMContext) -> None:
         "• PDF hujjatlarni birlashtirish\n"
         "• AI Kadastr Ekspert va Mini App xaritasi\n"
         "• Buyruqlar: <code>/start</code>, <code>/help</code>, <code>/status</code>, <code>/logout</code>",
-        reply_markup=main_menu_keyboard(),
+        reply_markup=main_menu_keyboard(lang),
     )
 
 
 @router.message(F.web_app_data)
 async def handle_webapp_data(message: Message, state: FSMContext) -> None:
     await state.clear()
+    uid = message.from_user.id if message.from_user else 0
+    lang = _get_user_lang(uid)
     raw = message.web_app_data.data if message.web_app_data else ""
     try:
         parsed = json.loads(raw)
     except Exception:
         await message.answer(
             f"<b>📡 Mini App ma'lumoti:</b>\n<code>{html.escape(raw[:3500])}</code>",
-            reply_markup=main_menu_keyboard(),
+            reply_markup=main_menu_keyboard(lang),
         )
         return
 
@@ -1279,9 +1609,8 @@ async def handle_webapp_data(message: Message, state: FSMContext) -> None:
         if parsed.get("action") == "ai_expert" and parsed.get("query"):
             q = str(parsed["query"]).strip()
             wait_msg = await message.answer("🧠 Mini App so'rovi bo'yicha AI javob tayyorlamoqda...")
-            uid = message.from_user.id if message.from_user else 0
             loop = asyncio.get_running_loop()
-            ans = await loop.run_in_executor(None, _call_ai_expert, q, None, _get_history(uid))
+            ans = await loop.run_in_executor(None, _call_ai_expert, q, None, _get_history(uid), lang)
             _append_history(uid, "user", q)
             _append_history(uid, "assistant", ans)
             try:
@@ -1292,7 +1621,7 @@ async def handle_webapp_data(message: Message, state: FSMContext) -> None:
             for chunk_start in range(0, len(safe_ans), 3900):
                 await message.answer(
                     safe_ans[chunk_start : chunk_start + 3900],
-                    reply_markup=main_menu_keyboard(),
+                    reply_markup=main_menu_keyboard(lang),
                 )
             return
 
@@ -1306,12 +1635,12 @@ async def handle_webapp_data(message: Message, state: FSMContext) -> None:
             f"<b>{html.escape(str(parsed.get('area_m2') or 0))} m²</b>\n"
             f"• Izoh: {html.escape(str(parsed.get('note') or '-'))}"
         )
-        await message.answer(summary, reply_markup=main_menu_keyboard())
+        await message.answer(summary, reply_markup=main_menu_keyboard(lang))
     else:
         pretty = html.escape(json.dumps(parsed, ensure_ascii=False, indent=2))
         await message.answer(
             f"<b>📡 Mini App JSON:</b>\n<pre>{pretty[:3500]}</pre>",
-            reply_markup=main_menu_keyboard(),
+            reply_markup=main_menu_keyboard(lang),
         )
 
 
