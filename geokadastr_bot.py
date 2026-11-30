@@ -55,7 +55,7 @@ DB_PATH = Path(os.getenv("USERS_DB_PATH", str(BASE_DIR / "geokadastr_users.sqlit
 
 # Muhit o'zgaruvchilari kodga yozilmaydi, faqat os.environ / os.getenv orqali o'qiladi
 BOT_TOKEN: str = os.environ["BOT_TOKEN"].strip()
-BASE_URL: str = os.environ["[https://geokadastr-bot.onrender.com](https://geokadastr-bot.onrender.com)"].strip().rstrip("/")
+BASE_URL: str = os.environ["[https://geokadastr-bot.onrender.com](https://geokadastr-bot.onrender.com)"]...
 WEBHOOK_SECRET: str = os.environ["gk_secret_98a7b6c5d4e3f2a1"].strip()
 WEBHOOK_PATH: str = "/webhook"
 
