@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import html
 import importlib
 import io
@@ -9,6 +10,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import sqlite3
 import tempfile
 import urllib.error
@@ -18,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from aiogram import Bot, Dispatcher, F, Router
+from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandStart
@@ -33,9 +35,11 @@ from aiogram.types import (
     KeyboardButton,
     Message,
     ReplyKeyboardMarkup,
+    TelegramObject,
     WebAppInfo,
 )
 
+import geo_converter as gc
 import geo_utils as gu
 
 logging.basicConfig(
@@ -47,7 +51,6 @@ logger = logging.getLogger("geokadastr_bot")
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = Path(os.getenv("USERS_DB_PATH", str(BASE_DIR / "geokadastr_users.sqlite3")))
 
-# Muhit o'zgaruvchilari (Render Environment)
 BOT_TOKEN: str = (
     os.getenv("BOT_TOKEN")
     or os.getenv("TELEGRAM_BOT_TOKEN")
@@ -65,16 +68,9 @@ MINI_APP_URL: str = os.getenv(
 _raw_admin_id = os.getenv("ADMIN_ID", "").strip()
 ADMIN_ID: int | None = int(_raw_admin_id) if _raw_admin_id.isdigit() else None
 
-# Ixtiyoriy modullarni xavfsiz ulash
-db_module: Any | None = None
-texts_module: Any | None = None
 for mod_name in ("database", "texts"):
     try:
-        loaded = importlib.import_module(mod_name)
-        if mod_name == "database":
-            db_module = loaded
-        elif mod_name == "texts":
-            texts_module = loaded
+        importlib.import_module(mod_name)
     except Exception as exc:
         logger.warning("Ixtiyoriy modul '%s' yuklanmadi: %s", mod_name, exc)
 
@@ -82,7 +78,20 @@ router = Router()
 _CHAT_HISTORY: dict[int, list[dict[str, str]]] = {}
 
 
-def _init_users_db() -> None:
+def _hash_password(password: str, salt: str | None = None) -> str:
+    salt = salt or secrets.token_hex(8)
+    digest = hashlib.sha256(f"{salt}:{password}".encode("utf-8")).hexdigest()
+    return f"{salt}${digest}"
+
+
+def _verify_password(password: str, stored_hash: str) -> bool:
+    if "$" not in stored_hash:
+        return False
+    salt, _ = stored_hash.split("$", 1)
+    return secrets.compare_digest(_hash_password(password, salt), stored_hash)
+
+
+def _init_db() -> None:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute(
@@ -94,6 +103,16 @@ def _init_users_db() -> None:
                 starts_count INTEGER NOT NULL DEFAULT 1,
                 first_seen TEXT NOT NULL,
                 last_seen TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS accounts (
+                login TEXT PRIMARY KEY,
+                password_hash TEXT NOT NULL,
+                telegram_user_id INTEGER,
+                created_at TEXT NOT NULL
             )
             """
         )
@@ -131,20 +150,39 @@ def _record_user_start(user_id: int, first_name: str, username: str) -> tuple[bo
         return False, new_count
 
 
-def _get_recent_users(limit: int = 25) -> tuple[int, list[tuple[Any, ...]]]:
+def _get_logged_in_login(user_id: int) -> str | None:
+    if not user_id:
+        return None
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute(
+            "SELECT login FROM accounts WHERE telegram_user_id = ?",
+            (user_id,),
+        ).fetchone()
+    return str(row[0]) if row else None
+
+
+def _get_recent_users(limit: int = 50) -> tuple[int, list[tuple[Any, ...]]]:
     with sqlite3.connect(DB_PATH) as conn:
         total_row = conn.execute("SELECT COUNT(*) FROM users").fetchone()
         total = int(total_row[0]) if total_row else 0
         rows = conn.execute(
             """
-            SELECT user_id, first_name, username, starts_count, last_seen
-            FROM users
-            ORDER BY last_seen DESC
+            SELECT u.user_id, u.first_name, u.username, u.starts_count, u.last_seen, a.login
+            FROM users u
+            LEFT JOIN accounts a ON a.telegram_user_id = u.user_id
+            ORDER BY u.last_seen DESC
             LIMIT ?
             """,
             (limit,),
         ).fetchall()
     return total, rows
+
+
+class AuthStates(StatesGroup):
+    reg_login = State()
+    reg_password = State()
+    login_username = State()
+    login_password = State()
 
 
 class BotStates(StatesGroup):
@@ -153,6 +191,19 @@ class BotStates(StatesGroup):
     waiting_distance_points = State()
     waiting_ai_question = State()
     waiting_pdf_merge = State()
+    waiting_converter_file = State()
+
+
+def auth_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [
+                KeyboardButton(text="🔐 Kirish (Login)"),
+                KeyboardButton(text="📝 Ro'yxatdan o'tish"),
+            ]
+        ],
+        resize_keyboard=True,
+    )
 
 
 def main_menu_keyboard() -> ReplyKeyboardMarkup:
@@ -166,18 +217,23 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
             KeyboardButton(text="🤖 AI Kadastr Ekspert"),
         ],
         [
+            KeyboardButton(text="🔄 CAD / SHP / KML Konvertor"),
             KeyboardButton(text="📄 PDF Birlashtirish"),
+        ],
+        [
             KeyboardButton(text="ℹ️ Ma'lumot"),
+            KeyboardButton(text="🚪 Chiqish"),
         ],
     ]
     if MINI_APP_URL.startswith("https://"):
-        rows.append(
+        rows.insert(
+            3,
             [
                 KeyboardButton(
                     text="🗺 GeoKadastr Pro Mini App",
                     web_app=WebAppInfo(url=MINI_APP_URL),
                 )
-            ]
+            ],
         )
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
@@ -188,6 +244,69 @@ def cancel_inline_keyboard() -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="❌ Bekor qilish", callback_data="cancel_action")]
         ]
     )
+
+
+def converter_format_keyboard(src_crs: str = "wgs84") -> InlineKeyboardMarkup:
+    wgs_mark = "✅ " if src_crs != "utm" else ""
+    utm_mark = "✅ " if src_crs == "utm" else ""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="📦 SHP (.zip)", callback_data="conv_out:shp"),
+                InlineKeyboardButton(text="🌍 KML", callback_data="conv_out:kml"),
+                InlineKeyboardButton(text="🌐 KMZ", callback_data="conv_out:kmz"),
+            ],
+            [
+                InlineKeyboardButton(text="📐 DXF (CAD)", callback_data="conv_out:dxf"),
+                InlineKeyboardButton(text="🗺 GeoJSON", callback_data="conv_out:geojson"),
+                InlineKeyboardButton(text="📊 CSV + WKT", callback_data="conv_out:csv"),
+            ],
+            [
+                InlineKeyboardButton(text=f"{wgs_mark}Kirish: WGS84", callback_data="conv_src:wgs84"),
+                InlineKeyboardButton(text=f"{utm_mark}Kirish: UTM 42N", callback_data="conv_src:utm"),
+            ],
+            [
+                InlineKeyboardButton(text="❌ Bekor qilish", callback_data="cancel_action"),
+            ],
+        ]
+    )
+
+
+class AuthMiddleware(BaseMiddleware):
+    ALLOWED_PUBLIC_TEXTS = {
+        "/start",
+        "🔐 Kirish (Login)",
+        "📝 Ro'yxatdan o'tish",
+    }
+
+    async def __call__(
+        self,
+        handler: Any,
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        if isinstance(event, Message) and event.from_user:
+            uid = event.from_user.id
+            text = (event.text or "").strip()
+            state: FSMContext | None = data.get("state")
+            current_state = await state.get_state() if state else None
+
+            if (
+                text in self.ALLOWED_PUBLIC_TEXTS
+                or (current_state and current_state.startswith("AuthStates:"))
+            ):
+                return await handler(event, data)
+
+            if not _get_logged_in_login(uid):
+                await event.answer(
+                    "🔒 <b>Tizimga kirish talab etiladi.</b>\n\n"
+                    "Botdan foydalanish uchun avval o‘z <b>login va parolingiz</b> bilan kiring "
+                    "yoki yangi hisob oching:",
+                    reply_markup=auth_keyboard(),
+                )
+                return None
+
+        return await handler(event, data)
 
 
 def _append_history(user_id: int, role: str, content: str) -> None:
@@ -349,16 +468,9 @@ def _call_gemini_api(
                 c_parts = ((candidates[0].get("content") or {}).get("parts") or [])
                 texts = [str(p.get("text") or "").strip() for p in c_parts if p.get("text")]
                 if texts:
-                    logger.info("Gemini javob berdi (model=%s)", model_name)
                     return "\n".join(texts), None
             last_err = f"Gemini bo'sh javob qaytardi ({model_name})"
         except urllib.error.HTTPError as exc:
-            err_body = ""
-            try:
-                err_body = exc.read().decode("utf-8", errors="ignore")[:250]
-            except Exception:
-                pass
-            logger.warning("Gemini API HTTP %s (%s): %s", exc.code, model_name, err_body)
             last_err = f"Gemini HTTP {exc.code} ({model_name})"
             if exc.code == 404:
                 continue
@@ -432,12 +544,10 @@ def _call_ai_expert(
     image_bytes: bytes | None = None,
     history: list[dict[str, str]] | None = None,
 ) -> str:
-    # 1. Avval Gemini API (sizning shaxsiy kalitingiz bilan)
     gem_ans, gem_err = _call_gemini_api(user_text, image_bytes=image_bytes, history=history)
     if gem_ans:
         return gem_ans
 
-    # 2. Zaxira sifatida OpenAI API
     oa_ans, oa_err = _call_openai_api(user_text, image_bytes=image_bytes, history=history)
     if oa_ans:
         return oa_ans
@@ -503,12 +613,191 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
         except Exception as exc:
             logger.warning("Adminga /start xabarini yuborishda xato: %s", exc)
 
-    safe_name = html.escape(first_name)
+    logged_login = _get_logged_in_login(uid)
+    if not logged_login:
+        await message.answer(
+            f"Assalomu alaykum, <b>{html.escape(first_name)}</b>!\n\n"
+            "<b>GeoKadastr Pro</b> tizimiga kirish uchun o‘z <b>login va parolingiz</b> bilan kiring "
+            "yoki yangi hisob ro‘yxatdan o‘tkazing:",
+            reply_markup=auth_keyboard(),
+        )
+        return
+
     await message.answer(
-        f"Assalomu alaykum, <b>{safe_name}</b>!\n\n"
-        "<b>GeoKadastr Pro</b> botiga xush kelibsiz.\n"
-        "Kerakli bo'limni pastdagi menyudan tanlang:",
+        f"Assalomu alaykum, <b>{html.escape(first_name)}</b>!\n"
+        f"• Hisob: <code>{html.escape(logged_login)}</code>\n\n"
+        "Kerakli bo‘limni pastdagi menyudan tanlang:",
         reply_markup=main_menu_keyboard(),
+    )
+
+
+@router.message(Command("logout"))
+@router.message(F.text == "🚪 Chiqish")
+async def cmd_logout(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    uid = message.from_user.id if message.from_user else 0
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "UPDATE accounts SET telegram_user_id = NULL WHERE telegram_user_id = ?",
+            (uid,),
+        )
+        conn.commit()
+    await message.answer(
+        "Hisobdan chiqdingiz. Qayta kirish uchun login va parolingizni kiriting:",
+        reply_markup=auth_keyboard(),
+    )
+
+
+@router.message(F.text == "📝 Ro'yxatdan o'tish")
+async def start_register(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await state.set_state(AuthStates.reg_login)
+    await message.answer(
+        "Yangi <b>login</b> kiriting (4–24 ta lotin harfi, raqam yoki <code>_</code>, masalan: <code>ortiq_geo</code>):",
+        reply_markup=cancel_inline_keyboard(),
+    )
+
+
+@router.message(AuthStates.reg_login)
+async def process_reg_login(message: Message, state: FSMContext) -> None:
+    login = (message.text or "").strip().lower()
+    if not re.fullmatch(r"[a-z0-9_]{4,24}", login):
+        await message.answer(
+            "Login faqat kichik lotin harflari, raqam yoki <code>_</code> dan iborat (4–24 belgi) bo‘lishi kerak."
+        )
+        return
+
+    with sqlite3.connect(DB_PATH) as conn:
+        exists = conn.execute("SELECT 1 FROM accounts WHERE login = ?", (login,)).fetchone()
+    if exists:
+        await message.answer("Bu login band. Boshqa login kiriting:")
+        return
+
+    await state.update_data(reg_login=login)
+    await state.set_state(AuthStates.reg_password)
+    await message.answer("Endi <b>parol</b> kiriting (kamida 4 ta belgi):")
+
+
+@router.message(AuthStates.reg_password)
+async def process_reg_password(message: Message, state: FSMContext) -> None:
+    password = (message.text or "").strip()
+    if len(password) < 4:
+        await message.answer("Parol kamida 4 ta belgidan iborat bo‘lsin:")
+        return
+
+    data = await state.get_data()
+    login = data["reg_login"]
+    uid = message.from_user.id if message.from_user else 0
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "UPDATE accounts SET telegram_user_id = NULL WHERE telegram_user_id = ?",
+            (uid,),
+        )
+        conn.execute(
+            "INSERT INTO accounts (login, password_hash, telegram_user_id, created_at) VALUES (?, ?, ?, ?)",
+            (login, _hash_password(password), uid, now_str),
+        )
+        conn.commit()
+
+    try:
+        await message.delete()
+    except Exception:
+        pass
+
+    await state.clear()
+    await message.answer(
+        f"✅ Ro‘yxatdan o‘tish yakunlandi!\n"
+        f"• Login: <code>{html.escape(login)}</code>\n"
+        "Endi botning barcha bo‘limlaridan foydalanishingiz mumkin:",
+        reply_markup=main_menu_keyboard(),
+    )
+
+
+@router.message(F.text == "🔐 Kirish (Login)")
+async def start_login(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await state.set_state(AuthStates.login_username)
+    await message.answer("Loginingizni kiriting:", reply_markup=cancel_inline_keyboard())
+
+
+@router.message(AuthStates.login_username)
+async def process_login_username(message: Message, state: FSMContext) -> None:
+    login = (message.text or "").strip().lower()
+    await state.update_data(login_username=login)
+    await state.set_state(AuthStates.login_password)
+    await message.answer("Parolingizni kiriting:")
+
+
+@router.message(AuthStates.login_password)
+async def process_login_password(message: Message, state: FSMContext) -> None:
+    password = (message.text or "").strip()
+    data = await state.get_data()
+    login = data.get("login_username", "")
+    uid = message.from_user.id if message.from_user else 0
+
+    try:
+        await message.delete()
+    except Exception:
+        pass
+
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute(
+            "SELECT password_hash FROM accounts WHERE login = ?",
+            (login,),
+        ).fetchone()
+        if not row or not _verify_password(password, str(row[0])):
+            await state.clear()
+            await message.answer(
+                "❌ Login yoki parol noto‘g‘ri. Qaytadan <b>🔐 Kirish (Login)</b> tugmasini bosing.",
+                reply_markup=auth_keyboard(),
+            )
+            return
+
+        conn.execute("UPDATE accounts SET telegram_user_id = NULL WHERE telegram_user_id = ?", (uid,))
+        conn.execute("UPDATE accounts SET telegram_user_id = ? WHERE login = ?", (uid, login))
+        conn.commit()
+
+    await state.clear()
+    await message.answer(
+        f"✅ Xush kelibsiz, <code>{html.escape(login)}</code>!",
+        reply_markup=main_menu_keyboard(),
+    )
+
+
+@router.message(Command("adduser"))
+async def cmd_adduser(message: Message) -> None:
+    uid = message.from_user.id if message.from_user else 0
+    if ADMIN_ID is None or uid != ADMIN_ID:
+        await message.answer("Bu buyruq faqat administrator uchun.")
+        return
+
+    parts = (message.text or "").split()
+    if len(parts) < 3:
+        await message.answer("Foydalanish: <code>/adduser login parol</code>")
+        return
+
+    login = parts[1].strip().lower()
+    password = parts[2].strip()
+    if not re.fullmatch(r"[a-z0-9_]{4,24}", login) or len(password) < 4:
+        await message.answer("Login (4–24 belgi, a-z0-9_) va parol (kamida 4 belgi) talab qilinadi.")
+        return
+
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            """
+            INSERT INTO accounts (login, password_hash, telegram_user_id, created_at)
+            VALUES (?, ?, NULL, ?)
+            ON CONFLICT(login) DO UPDATE SET password_hash = excluded.password_hash
+            """,
+            (login, _hash_password(password), now_str),
+        )
+        conn.commit()
+
+    await message.answer(
+        f"✅ Hisob saqlandi:\n• Login: <code>{html.escape(login)}</code>\n• Parol: <code>{html.escape(password)}</code>"
     )
 
 
@@ -519,22 +808,121 @@ async def cmd_users(message: Message) -> None:
         await message.answer("Bu buyruq faqat administrator uchun.")
         return
 
-    total, rows = _get_recent_users(limit=25)
+    total, rows = _get_recent_users(limit=50)
     if not rows:
         await message.answer("Hozircha foydalanuvchilar ro'yxati bo'sh.")
         return
 
     lines = [f"<b>👥 Foydalanuvchilar (jami: {total} ta, oxirgi {len(rows)} ta):</b>\n"]
-    for idx, (u_id, f_name, u_name, cnt, last_seen) in enumerate(rows, start=1):
+    for idx, (u_id, f_name, u_name, cnt, last_seen, acc_login) in enumerate(rows, start=1):
+        login_tag = f" · Login: <code>{html.escape(str(acc_login))}</code>" if acc_login else ""
         lines.append(
             f"{idx}. <b>{html.escape(str(f_name or '-'))}</b> "
-            f"(<code>{html.escape(str(u_name or '-'))}</code>) · ID: <code>{u_id}</code> · "
-            f"<b>{cnt}</b>x · <i>{html.escape(str(last_seen))}</i>"
+            f"(<code>{html.escape(str(u_name or '-'))}</code>) · ID: <code>{u_id}</code>"
+            f"{login_tag} · <b>{cnt}</b>x · <i>{html.escape(str(last_seen))}</i>"
         )
 
     text_out = "\n".join(lines)
     for start_idx in range(0, len(text_out), 3900):
         await message.answer(text_out[start_idx : start_idx + 3900])
+
+
+@router.message(F.text == "🔄 CAD / SHP / KML Konvertor")
+async def start_converter(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await state.set_state(BotStates.waiting_converter_file)
+    await state.update_data(conv_src_crs="wgs84")
+    await message.answer(
+        "<b>🔄 Professional Geokonvertor</b>\n\n"
+        "Fayl yuboring: <code>.dxf</code> (CAD), <code>.zip</code> (SHP), "
+        "<code>.kml</code>, <code>.kmz</code> yoki <code>.geojson</code>.\n"
+        "Agar kiruvchi fayl metrik/UTM koordinatada bo‘lsa, pastdan avval "
+        "<b>Kirish: UTM 42N</b> ni tanlang.",
+        reply_markup=converter_format_keyboard("wgs84"),
+    )
+
+
+@router.callback_query(F.data.startswith("conv_src:"))
+async def cb_conv_src(callback: CallbackQuery, state: FSMContext) -> None:
+    src = callback.data.split(":", 1)[1]
+    await state.update_data(conv_src_crs=src)
+    label = "UTM 42N (metr)" if src == "utm" else "WGS84 (gradus)"
+    if callback.message:
+        try:
+            await callback.message.edit_reply_markup(reply_markup=converter_format_keyboard(src))
+        except Exception:
+            pass
+    await callback.answer(f"Kirish CRS: {label}")
+
+
+@router.callback_query(F.data.startswith("conv_out:"))
+async def cb_conv_out(callback: CallbackQuery, state: FSMContext) -> None:
+    target_fmt = callback.data.split(":", 1)[1]
+    data = await state.get_data()
+    file_bytes: bytes | None = data.get("conv_file_bytes")
+    file_name: str = data.get("conv_file_name") or "converted"
+    src_crs: str = data.get("conv_src_crs") or "wgs84"
+
+    if not file_bytes:
+        await callback.answer("Avval fayl yuboring!", show_alert=True)
+        return
+
+    await callback.answer("Konvertatsiya qilinmoqda...")
+    loop = asyncio.get_running_loop()
+
+    try:
+        feats = await loop.run_in_executor(None, gc.parse_uploaded_file, file_name, file_bytes)
+        base_stem = re.sub(r"\.[^.]+$", "", file_name) or "geokadastr_output"
+        out_bytes, out_name, _mime = await loop.run_in_executor(
+            None,
+            lambda: gc.convert_features(
+                feats,
+                target_fmt=target_fmt,
+                source_crs=src_crs,
+                target_crs="utm" if target_fmt == "dxf" and src_crs == "utm" else "wgs84",
+                utm_zone=42,
+                utm_north=True,
+                base_name=base_stem,
+            ),
+        )
+    except Exception as exc:
+        if callback.message:
+            await callback.message.answer(
+                f"❌ Konvertatsiya xatosi: <code>{html.escape(str(exc))}</code>",
+                reply_markup=main_menu_keyboard(),
+            )
+        return
+
+    await state.clear()
+    doc_file = BufferedInputFile(out_bytes, filename=out_name)
+    if callback.message:
+        await callback.message.answer_document(
+            document=doc_file,
+            caption=(
+                f"✅ Tayyor: <b>{html.escape(out_name)}</b>\n"
+                f"• Obyektlar soni: <b>{len(feats)}</b> ta\n"
+                f"• Format: <code>{html.escape(target_fmt.upper())}</code>"
+            ),
+            reply_markup=main_menu_keyboard(),
+        )
+
+
+@router.message(BotStates.waiting_converter_file, F.document)
+async def collect_converter_file(message: Message, state: FSMContext) -> None:
+    doc = message.document
+    if not doc:
+        return
+    fname = doc.file_name or "input.dat"
+    buf = io.BytesIO()
+    await message.bot.download(doc, destination=buf)
+    data = await state.get_data()
+    src_crs = data.get("conv_src_crs") or "wgs84"
+    await state.update_data(conv_file_bytes=buf.getvalue(), conv_file_name=fname)
+    await message.answer(
+        f"📥 <b>{html.escape(fname)}</b> qabul qilindi.\n"
+        "Endi qaysi formatga o‘tkazishni tanlang:",
+        reply_markup=converter_format_keyboard(src_crs),
+    )
 
 
 @router.message(Command("help"))
@@ -546,22 +934,26 @@ async def cmd_help(message: Message, state: FSMContext) -> None:
         "• <b>📍 Koordinata → Manzil</b> — <code>lat, lon</code> bo'yicha hududni aniqlash\n"
         "• <b>📏 Masofa va Azimut</b> — ikki nuqta orasidagi masofa va azimut\n"
         "• <b>🤖 AI Kadastr Ekspert</b> — kadastr, geodeziya va yer masalalari bo'yicha AI\n"
+        "• <b>🔄 CAD / SHP / KML Konvertor</b> — DXF, SHP (.zip), KML, KMZ, GeoJSON va CSV konvertatsiyasi\n"
         "• <b>📄 PDF Birlashtirish</b> — bir nechta PDF faylni bitta hujjatga birlashtirish\n"
         "• <b>📍 Lokatsiya yuborish</b> — xarita sxemasi va hududni avtomatik olish\n"
-        "• <b>🗺 GeoKadastr Pro Mini App</b> — interaktiv xarita va o'lchov vositasi",
+        "• <b>🗺 GeoKadastr Pro Mini App</b> — interaktiv xarita va o'lchov vositasi\n"
+        "• <b>🚪 Chiqish</b> (<code>/logout</code>) — hisobdan chiqish",
         reply_markup=main_menu_keyboard(),
     )
 
 
 @router.message(Command("status"))
 async def cmd_status(message: Message) -> None:
+    uid = message.from_user.id if message.from_user else 0
+    logged_login = _get_logged_in_login(uid) or "-"
     has_geo_fn = callable(getattr(gu, "geocode_text_address", None))
     await message.answer(
         "<b>Bot holati:</b>\n"
+        f"• Faol login: <code>{html.escape(logged_login)}</code>\n"
         f"• <code>BOT_TOKEN</code>: {'✅ mavjud' if BOT_TOKEN else '❌ yo‘q'}\n"
         f"• <code>ADMIN_ID</code>: {'✅ ' + str(ADMIN_ID) if ADMIN_ID else '⚠️ kiritilmagan'}\n"
         f"• <code>GEMINI_API_KEY</code>: {'✅ mavjud' if GEMINI_API_KEY else '⚠️ kiritilmagan'}\n"
-        f"• <code>GEMINI_MODEL</code>: <code>{html.escape(GEMINI_MODEL or 'auto (2.5-flash / 2.0-flash)')}</code>\n"
         f"• <code>OPENAI_API_KEY</code>: {'✅ mavjud' if OPENAI_API_KEY else '⚠️ kiritilmagan'}\n"
         f"• <code>MINI_APP_URL</code>: <code>{html.escape(MINI_APP_URL)}</code>\n"
         f"• <code>geocode_text_address</code>: {'✅ tayyor' if has_geo_fn else '❌ yo‘q'}",
@@ -572,8 +964,10 @@ async def cmd_status(message: Message) -> None:
 @router.callback_query(F.data == "cancel_action")
 async def cb_cancel(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
+    uid = callback.from_user.id if callback.from_user else 0
+    kb = main_menu_keyboard() if _get_logged_in_login(uid) else auth_keyboard()
     if callback.message:
-        await callback.message.answer("Amal bekor qilindi.", reply_markup=main_menu_keyboard())
+        await callback.message.answer("Amal bekor qilindi.", reply_markup=kb)
     await callback.answer()
 
 
@@ -852,14 +1246,18 @@ async def run_pdf_merge(message: Message, state: FSMContext) -> None:
 @router.message(F.text.in_({"ℹ️ Ma'lumot", "ℹ️ Ma'lumot / VIP"}))
 async def show_info(message: Message, state: FSMContext) -> None:
     await state.clear()
+    uid = message.from_user.id if message.from_user else 0
+    logged_login = _get_logged_in_login(uid) or "-"
     await message.answer(
         "<b>GeoKadastr Pro — Ma'lumot</b>\n"
+        f"• Faol hisob: <code>{html.escape(logged_login)}</code>\n"
         "• Manzil va koordinata aniqlash\n"
         "• Masofa, azimut va maydon hisoblash\n"
         "• Lokatsiya yuborilganda xarita sxemasi\n"
+        "• CAD / SHP / KML / KMZ / GeoJSON / CSV konvertor\n"
         "• PDF hujjatlarni birlashtirish\n"
         "• AI Kadastr Ekspert va Mini App xaritasi\n"
-        "• Buyruqlar: <code>/start</code>, <code>/help</code>, <code>/status</code>",
+        "• Buyruqlar: <code>/start</code>, <code>/help</code>, <code>/status</code>, <code>/logout</code>",
         reply_markup=main_menu_keyboard(),
     )
 
@@ -878,6 +1276,26 @@ async def handle_webapp_data(message: Message, state: FSMContext) -> None:
         return
 
     if isinstance(parsed, dict):
+        if parsed.get("action") == "ai_expert" and parsed.get("query"):
+            q = str(parsed["query"]).strip()
+            wait_msg = await message.answer("🧠 Mini App so'rovi bo'yicha AI javob tayyorlamoqda...")
+            uid = message.from_user.id if message.from_user else 0
+            loop = asyncio.get_running_loop()
+            ans = await loop.run_in_executor(None, _call_ai_expert, q, None, _get_history(uid))
+            _append_history(uid, "user", q)
+            _append_history(uid, "assistant", ans)
+            try:
+                await wait_msg.delete()
+            except Exception:
+                pass
+            safe_ans = html.escape(ans)
+            for chunk_start in range(0, len(safe_ans), 3900):
+                await message.answer(
+                    safe_ans[chunk_start : chunk_start + 3900],
+                    reply_markup=main_menu_keyboard(),
+                )
+            return
+
         summary = (
             "<b>📡 Mini App ma'lumoti qabul qilindi</b>\n"
             f"• Amal: <b>{html.escape(str(parsed.get('action') or '-'))}</b>\n"
@@ -903,7 +1321,7 @@ async def main() -> None:
             "BOT_TOKEN muhit o'zgaruvchisi (Environment Variable) kiritilmagan!"
         )
 
-    _init_users_db()
+    _init_db()
     with tempfile.TemporaryDirectory():
         pass
 
@@ -912,8 +1330,10 @@ async def main() -> None:
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
     dp = Dispatcher(storage=MemoryStorage())
+    dp.message.middleware(AuthMiddleware())
     dp.include_router(router)
 
+    await bot.delete_webhook(drop_pending_updates=True)
     logger.info("GeoKadastr Pro bot polling ishga tushmoqda...")
     await dp.start_polling(bot)
 
