@@ -23,7 +23,7 @@ from typing import Any
 from aiohttp import web
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
-from aiogram.enums import ParseMode
+from aiogram.enums import ChatMemberStatus, ParseMode
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -53,11 +53,19 @@ logger = logging.getLogger("geokadastr_bot")
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = Path(os.getenv("USERS_DB_PATH", str(BASE_DIR / "geokadastr_users.sqlite3")))
 
-# Muhit o'zgaruvchilari kodga yozilmaydi, faqat os.environ / os.getenv orqali o'qiladi
 BOT_TOKEN: str = os.environ["BOT_TOKEN"].strip()
 BASE_URL: str = os.environ["BASE_URL"].strip().rstrip("/")
 WEBHOOK_SECRET: str = os.environ["WEBHOOK_SECRET"].strip()
 WEBHOOK_PATH: str = "/webhook"
+
+REQUIRED_CHANNEL_USERNAME: str = os.getenv("REQUIRED_CHANNEL", "@geokadastr_uz").strip().lstrip("@")
+REQUIRED_CHANNEL_URL: str = f"https://t.me/{REQUIRED_CHANNEL_USERNAME}"
+_raw_channel_id = os.getenv("REQUIRED_CHANNEL_ID", "").strip()
+REQUIRED_CHANNEL_TARGET: int | str = (
+    int(_raw_channel_id)
+    if _raw_channel_id.lstrip("-").isdigit()
+    else f"@{REQUIRED_CHANNEL_USERNAME}"
+)
 
 OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "").strip()
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
@@ -92,9 +100,7 @@ MENU_LABELS: dict[str, dict[str, str]] = {
         "pdf": "📄 PDF Birlashtirish",
         "webapp": "🗺 GeoKadastr Pro Mini App",
         "info": "ℹ️ Ma'lumot",
-        "logout": "🚪 Chiqish",
-        "login_btn": "🔐 Kirish (Login)",
-        "reg_btn": "📝 Ro'yxatdan o'tish",
+        "lang_btn": "🌐 Tilni o'zgartirish",
     },
     "ru": {
         "addr_to_coord": "🔍 Адрес → Координаты",
@@ -105,9 +111,7 @@ MENU_LABELS: dict[str, dict[str, str]] = {
         "pdf": "📄 Объединить PDF",
         "webapp": "🗺 GeoKadastr Pro Mini App",
         "info": "ℹ️ Информация",
-        "logout": "🚪 Выйти",
-        "login_btn": "🔐 Вход (Логин)",
-        "reg_btn": "📝 Регистрация",
+        "lang_btn": "🌐 Сменить язык",
     },
     "en": {
         "addr_to_coord": "🔍 Address → Coordinates",
@@ -118,15 +122,10 @@ MENU_LABELS: dict[str, dict[str, str]] = {
         "pdf": "📄 Merge PDF",
         "webapp": "🗺 GeoKadastr Pro Mini App",
         "info": "ℹ️ Info",
-        "logout": "🚪 Logout",
-        "login_btn": "🔐 Login",
-        "reg_btn": "📝 Register",
+        "lang_btn": "🌐 Change Language",
     },
 }
 
-ALL_LOGIN_BTNS = {v["login_btn"] for v in MENU_LABELS.values()}
-ALL_REG_BTNS = {v["reg_btn"] for v in MENU_LABELS.values()}
-ALL_LOGOUT_BTNS = {v["logout"] for v in MENU_LABELS.values()}
 ALL_ADDR_TO_COORD_BTNS = {v["addr_to_coord"] for v in MENU_LABELS.values()}
 ALL_COORD_TO_ADDR_BTNS = {v["coord_to_addr"] for v in MENU_LABELS.values()}
 ALL_DIST_BTNS = {v["dist"] for v in MENU_LABELS.values()}
@@ -134,6 +133,7 @@ ALL_AI_BTNS = {v["ai"] for v in MENU_LABELS.values()}
 ALL_CONVERTER_BTNS = {v["converter"] for v in MENU_LABELS.values()}
 ALL_PDF_BTNS = {v["pdf"] for v in MENU_LABELS.values()}
 ALL_INFO_BTNS = {v["info"] for v in MENU_LABELS.values()} | {"ℹ️ Ma'lumot / VIP"}
+ALL_LANG_BTNS = {v["lang_btn"] for v in MENU_LABELS.values()}
 
 ONBOARDING_BUTTONS: dict[str, list[tuple[str, str]]] = {
     "uz": [
@@ -231,22 +231,7 @@ ONBOARDING_REPLIES: dict[str, dict[str, str]] = {
 }
 
 
-# ==================== PAROL XAVFSIZLIGI VA SQLITE BAZA ====================
-
-def _hash_password(password: str, salt: str | None = None) -> str:
-    salt = salt or secrets.token_hex(8)
-    digest = hashlib.sha256(f"{salt}:{password}".encode("utf-8")).hexdigest()
-    return f"{salt}${digest}"
-
-
-def _verify_password(password: str, stored_hash: str) -> bool:
-    if not password or not stored_hash or "$" not in stored_hash:
-        return False
-    salt, expected_digest = stored_hash.split("$", 1)
-    if not salt or not expected_digest:
-        return False
-    return secrets.compare_digest(_hash_password(password, salt), stored_hash)
-
+# ==================== SQLITE BAZA ====================
 
 def _init_db() -> None:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -267,17 +252,6 @@ def _init_db() -> None:
         cols = [r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()]
         if "lang" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'uz'")
-
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS accounts (
-                login TEXT PRIMARY KEY,
-                password_hash TEXT NOT NULL,
-                telegram_user_id INTEGER,
-                created_at TEXT NOT NULL
-            )
-            """
-        )
         conn.commit()
 
 
@@ -328,27 +302,15 @@ def _set_user_lang(user_id: int, lang: str) -> None:
         conn.commit()
 
 
-def _get_logged_in_login(user_id: int) -> str | None:
-    if not user_id:
-        return None
-    with sqlite3.connect(DB_PATH) as conn:
-        row = conn.execute(
-            "SELECT login FROM accounts WHERE telegram_user_id = ?",
-            (user_id,),
-        ).fetchone()
-    return str(row[0]) if row else None
-
-
 def _get_recent_users(limit: int = 50) -> tuple[int, list[tuple[Any, ...]]]:
     with sqlite3.connect(DB_PATH) as conn:
         total_row = conn.execute("SELECT COUNT(*) FROM users").fetchone()
         total = int(total_row[0]) if total_row else 0
         rows = conn.execute(
             """
-            SELECT u.user_id, u.first_name, u.username, u.starts_count, u.last_seen, a.login, u.lang
-            FROM users u
-            LEFT JOIN accounts a ON a.telegram_user_id = u.user_id
-            ORDER BY u.last_seen DESC
+            SELECT user_id, first_name, username, starts_count, last_seen, lang
+            FROM users
+            ORDER BY last_seen DESC
             LIMIT ?
             """,
             (limit,),
@@ -356,14 +318,69 @@ def _get_recent_users(limit: int = 50) -> tuple[int, list[tuple[Any, ...]]]:
     return total, rows
 
 
+# ==================== MAJBURIY OBUNA TEKSHIRUVI ====================
+
+async def _is_channel_member(bot: Bot, user_id: int) -> bool:
+    if not user_id or not REQUIRED_CHANNEL_TARGET:
+        return True
+    try:
+        member = await bot.get_chat_member(chat_id=REQUIRED_CHANNEL_TARGET, user_id=user_id)
+        allowed_statuses = {
+            ChatMemberStatus.CREATOR,
+            ChatMemberStatus.ADMINISTRATOR,
+            ChatMemberStatus.MEMBER,
+        }
+        restricted_cls = getattr(ChatMemberStatus, "RESTRICTED", None)
+        if restricted_cls is not None and member.status == restricted_cls:
+            return bool(getattr(member, "is_member", False))
+        return member.status in allowed_statuses
+    except Exception as exc:
+        logger.warning("Kanal obunasini tekshirishda xato (%s): %s", REQUIRED_CHANNEL_TARGET, exc)
+        return False
+
+
+def subscription_keyboard(lang: str = "uz") -> InlineKeyboardMarkup:
+    sub_text = (
+        f"📢 Подписаться на @{REQUIRED_CHANNEL_USERNAME}"
+        if lang == "ru"
+        else f"📢 Subscribe to @{REQUIRED_CHANNEL_USERNAME}"
+        if lang == "en"
+        else f"📢 @{REQUIRED_CHANNEL_USERNAME} kanaliga obuna bo'lish"
+    )
+    check_text = (
+        "✅ Проверить подписку"
+        if lang == "ru"
+        else "✅ Check Subscription"
+        if lang == "en"
+        else "✅ Obunani tekshirish"
+    )
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=sub_text, url=REQUIRED_CHANNEL_URL)],
+            [InlineKeyboardButton(text=check_text, callback_data="check_sub")],
+        ]
+    )
+
+
+def subscription_prompt_text(lang: str = "uz") -> str:
+    ch_link = f'<a href="{html.escape(REQUIRED_CHANNEL_URL)}">@{html.escape(REQUIRED_CHANNEL_USERNAME)}</a>'
+    if lang == "ru":
+        return (
+            f"📢 <b>Для доступа к меню подпишитесь на канал {ch_link}</b>\n\n"
+            "После подписки нажмите кнопку <b>«✅ Проверить подписку»</b>."
+        )
+    if lang == "en":
+        return (
+            f"📢 <b>Please subscribe to {ch_link} to unlock the bot menu</b>\n\n"
+            "Once subscribed, tap <b>«✅ Check Subscription»</b>."
+        )
+    return (
+        f"📢 <b>Bot menyusidan foydalanish uchun {ch_link} kanaliga obuna bo‘ling!</b>\n\n"
+        "Kanalga a’zo bo‘lgach, <b>«✅ Obunani tekshirish»</b> tugmasini bosing."
+    )
+
+
 # ==================== FSM VA KLAVIATURALAR ====================
-
-class AuthStates(StatesGroup):
-    reg_login = State()
-    reg_password = State()
-    login_username = State()
-    login_password = State()
-
 
 class BotStates(StatesGroup):
     waiting_address_to_coord = State()
@@ -395,21 +412,13 @@ def onboarding_keyboard(lang: str = "uz") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def auth_keyboard(lang: str = "uz") -> ReplyKeyboardMarkup:
-    L = MENU_LABELS.get(lang, MENU_LABELS["uz"])
-    return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text=L["login_btn"]), KeyboardButton(text=L["reg_btn"])]],
-        resize_keyboard=True,
-    )
-
-
 def main_menu_keyboard(lang: str = "uz") -> ReplyKeyboardMarkup:
     L = MENU_LABELS.get(lang, MENU_LABELS["uz"])
     rows: list[list[KeyboardButton]] = [
         [KeyboardButton(text=L["addr_to_coord"]), KeyboardButton(text=L["coord_to_addr"])],
         [KeyboardButton(text=L["dist"]), KeyboardButton(text=L["ai"])],
         [KeyboardButton(text=L["converter"]), KeyboardButton(text=L["pdf"])],
-        [KeyboardButton(text=L["info"]), KeyboardButton(text=L["logout"])],
+        [KeyboardButton(text=L["info"]), KeyboardButton(text=L["lang_btn"])],
     ]
     if MINI_APP_URL.startswith("https://"):
         rows.insert(3, [KeyboardButton(text=L["webapp"], web_app=WebAppInfo(url=MINI_APP_URL))])
@@ -450,41 +459,49 @@ def converter_format_keyboard(src_crs: str = "wgs84", lang: str = "uz") -> Inlin
     )
 
 
-# ==================== LOGIN TEKSHIRUVCHI MIDDLEWARE ====================
+# ==================== MAJBURIY OBUNA MIDDLEWARE ====================
 
-class AuthMiddleware(BaseMiddleware):
-    ALLOWED_PUBLIC_TEXTS = {"/start"} | ALL_LOGIN_BTNS | ALL_REG_BTNS
-
+class SubscriptionMiddleware(BaseMiddleware):
     async def __call__(
         self,
         handler: Any,
         event: TelegramObject,
         data: dict[str, Any],
     ) -> Any:
-        if isinstance(event, Message) and event.from_user:
+        bot: Bot | None = data.get("bot")
+
+        if isinstance(event, Message) and event.from_user and bot:
             uid = event.from_user.id
             text = (event.text or "").strip()
-            state: FSMContext | None = data.get("state")
-            current_state = await state.get_state() if state else None
             lang = _get_user_lang(uid)
 
-            if (
-                text in self.ALLOWED_PUBLIC_TEXTS
-                or event.web_app_data is not None
-                or (current_state and current_state.startswith("AuthStates:"))
-            ):
+            if text == "/start":
                 return await handler(event, data)
 
-            if not _get_logged_in_login(uid):
-                msg_text = (
-                    "🔒 <b>Требуется вход в систему.</b>\nВойдите по логину и паролю или зарегистрируйтесь:"
-                    if lang == "ru"
-                    else "🔒 <b>Login required.</b>\nPlease sign in with your login & password or register:"
-                    if lang == "en"
-                    else "🔒 <b>Tizimga kirish talab etiladi.</b>\n"
-                    "Botdan foydalanish uchun avval o‘z <b>login va parolingiz</b> bilan kiring yoki ro‘yxatdan o‘ting:"
+            if not await _is_channel_member(bot, uid):
+                await event.answer(
+                    subscription_prompt_text(lang),
+                    reply_markup=subscription_keyboard(lang),
+                    disable_web_page_preview=True,
                 )
-                await event.answer(msg_text, reply_markup=auth_keyboard(lang))
+                return None
+
+        elif isinstance(event, CallbackQuery) and event.from_user and bot:
+            cb_data = event.data or ""
+            uid = event.from_user.id
+            lang = _get_user_lang(uid)
+
+            if cb_data.startswith("set_lang:") or cb_data == "check_sub":
+                return await handler(event, data)
+
+            if not await _is_channel_member(bot, uid):
+                await event.answer("Avval kanalga obuna bo‘ling!", show_alert=True)
+                if event.message:
+                    await event.message.answer(
+                        subscription_prompt_text(lang),
+                        reply_markup=subscription_keyboard(lang),
+                        disable_web_page_preview=True,
+                    )
                 return None
 
         return await handler(event, data)
@@ -767,7 +784,26 @@ def _merge_pdfs_bytes(pdf_chunks: list[bytes]) -> bytes:
     return out.getvalue()
 
 
-# ==================== /START -> TIL -> LOGIN -> KREATIV TANISHUV ====================
+async def _send_welcome_and_menu(target_message: Message, uid: int, first_name: str, lang: str) -> None:
+    onboard_prompt = (
+        f"👋 Привет, <b>{html.escape(first_name)}</b>! Давайте познакомимся — кто вы по направлению?"
+        if lang == "ru"
+        else f"👋 Hi, <b>{html.escape(first_name)}</b>! Let's get acquainted — what describes you best?"
+        if lang == "en"
+        else f"👋 Keling, <b>{html.escape(first_name)}</b>! Tanishib olaylik — siz qaysi yo‘nalishdansiz?"
+    )
+    menu_ready = (
+        "✅ Главное меню открыто:"
+        if lang == "ru"
+        else "✅ Main menu is ready:"
+        if lang == "en"
+        else "✅ Asosiy menyu tayyor:"
+    )
+    await target_message.answer(onboard_prompt, reply_markup=onboarding_keyboard(lang))
+    await target_message.answer(menu_ready, reply_markup=main_menu_keyboard(lang))
+
+
+# ==================== /START -> TIL -> OBUNA -> BEVOSITA MENYU ====================
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext) -> None:
@@ -797,7 +833,7 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
 
     await message.answer(
         f"Assalomu alaykum, <b>{html.escape(first_name)}</b>!\n\n"
-        "Avval tilni tanlang — shundan keyin barcha menyular tanlangan tilda ishlaydi:",
+        "Tilni tanlang — shundan keyin barcha menyular tanlangan tilda ochiladi:",
         reply_markup=language_keyboard(),
     )
 
@@ -805,6 +841,8 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
 @router.callback_query(F.data.startswith("set_lang:"))
 async def cb_set_lang(callback: CallbackQuery) -> None:
     lang = callback.data.split(":", 1)[1]
+    if lang not in ("uz", "ru", "en"):
+        lang = "uz"
     uid = callback.from_user.id if callback.from_user else 0
     first_name = (
         callback.from_user.first_name
@@ -812,7 +850,6 @@ async def cb_set_lang(callback: CallbackQuery) -> None:
         else "Do‘stim"
     )
     _set_user_lang(uid, lang)
-    logged_login = _get_logged_in_login(uid)
 
     if callback.message:
         try:
@@ -820,34 +857,43 @@ async def cb_set_lang(callback: CallbackQuery) -> None:
         except Exception:
             pass
 
-        if not logged_login:
-            auth_prompt = (
-                "🔒 <b>Авторизация:</b> войдите с логином и паролем или зарегистрируйтесь:"
-                if lang == "ru"
-                else "🔒 <b>Sign in:</b> enter your login & password or create a new account:"
-                if lang == "en"
-                else "🔒 <b>Tizimga kirish:</b> login va parolingiz bilan kiring yoki yangi hisob oching:"
+        if not await _is_channel_member(callback.bot, uid):
+            await callback.message.answer(
+                subscription_prompt_text(lang),
+                reply_markup=subscription_keyboard(lang),
+                disable_web_page_preview=True,
             )
-            await callback.message.answer(auth_prompt, reply_markup=auth_keyboard(lang))
         else:
-            onboard_prompt = (
-                f"👋 Привет, <b>{html.escape(first_name)}</b>! Давайте познакомимся — кто вы по направлению?"
-                if lang == "ru"
-                else f"👋 Hi, <b>{html.escape(first_name)}</b>! Let's get acquainted — what describes you best?"
-                if lang == "en"
-                else f"👋 Keling, <b>{html.escape(first_name)}</b>! Tanishib olaylik — siz qaysi yo‘nalishdansiz?"
-            )
-            menu_ready = (
-                f"✅ Язык выбран · Аккаунт: <code>{html.escape(logged_login)}</code>"
-                if lang == "ru"
-                else f"✅ Language saved · Account: <code>{html.escape(logged_login)}</code>"
-                if lang == "en"
-                else f"✅ Til tanlandi · Hisob: <code>{html.escape(logged_login)}</code>"
-            )
-            await callback.message.answer(onboard_prompt, reply_markup=onboarding_keyboard(lang))
-            await callback.message.answer(menu_ready, reply_markup=main_menu_keyboard(lang))
+            await _send_welcome_and_menu(callback.message, uid, first_name, lang)
 
     await callback.answer("OK")
+
+
+@router.callback_query(F.data == "check_sub")
+async def cb_check_sub(callback: CallbackQuery) -> None:
+    uid = callback.from_user.id if callback.from_user else 0
+    first_name = (
+        callback.from_user.first_name
+        if callback.from_user and callback.from_user.first_name
+        else "Do‘stim"
+    )
+    lang = _get_user_lang(uid)
+
+    if not await _is_channel_member(callback.bot, uid):
+        await callback.answer(
+            f"@{REQUIRED_CHANNEL_USERNAME} kanaliga hali obuna bo‘lmadingiz!",
+            show_alert=True,
+        )
+        return
+
+    if callback.message:
+        try:
+            await callback.message.delete()
+        except Exception:
+            pass
+        await _send_welcome_and_menu(callback.message, uid, first_name, lang)
+
+    await callback.answer("✅ Obuna tasdiqlandi!")
 
 
 @router.callback_query(F.data.startswith("onboard:"))
@@ -868,247 +914,16 @@ async def cb_onboarding(callback: CallbackQuery) -> None:
     await callback.answer("👍")
 
 
-@router.message(Command("logout"))
-@router.message(F.text.in_(ALL_LOGOUT_BTNS))
-async def cmd_logout(message: Message, state: FSMContext) -> None:
-    await state.clear()
-    uid = message.from_user.id if message.from_user else 0
-    lang = _get_user_lang(uid)
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
-            "UPDATE accounts SET telegram_user_id = NULL WHERE telegram_user_id = ?",
-            (uid,),
-        )
-        conn.commit()
-    txt = (
-        "Вы вышли из аккаунта. Введите логин и пароль для входа:"
-        if lang == "ru"
-        else "Logged out. Enter your login and password to sign in again:"
-        if lang == "en"
-        else "Hisobdan chiqdingiz. Qayta kirish uchun login va parolingizni kiriting:"
-    )
-    await message.answer(txt, reply_markup=auth_keyboard(lang))
-
-
-@router.message(F.text.in_(ALL_REG_BTNS))
-async def start_register(message: Message, state: FSMContext) -> None:
-    await state.clear()
-    uid = message.from_user.id if message.from_user else 0
-    lang = _get_user_lang(uid)
-    await state.set_state(AuthStates.reg_login)
-    txt = (
-        "Введите новый <b>логин</b> (4–24 символа: латиница, цифры или <code>_</code>):"
-        if lang == "ru"
-        else "Enter a new <b>login</b> (4–24 chars: letters, numbers, or <code>_</code>):"
-        if lang == "en"
-        else "Yangi <b>login</b> kiriting (4–24 ta lotin harfi, raqam yoki <code>_</code>, masalan: <code>ortiq_geo</code>):"
-    )
-    await message.answer(txt, reply_markup=cancel_inline_keyboard(lang))
-
-
-@router.message(AuthStates.reg_login, F.text)
-async def process_reg_login(message: Message, state: FSMContext) -> None:
-    login = (message.text or "").strip().lower()
-    if not re.fullmatch(r"[a-z0-9_]{4,24}", login):
-        await message.answer("Login: 4–24 ta belgi (<code>a-z</code>, <code>0-9</code>, <code>_</code>).")
-        return
-
-    with sqlite3.connect(DB_PATH) as conn:
-        exists = conn.execute("SELECT 1 FROM accounts WHERE login = ?", (login,)).fetchone()
-    if exists:
-        await message.answer("Bu login band. Boshqa login kiriting:")
-        return
-
-    await state.update_data(reg_login=login)
-    await state.set_state(AuthStates.reg_password)
-    uid = message.from_user.id if message.from_user else 0
-    lang = _get_user_lang(uid)
-    txt = (
-        "Теперь введите <b>пароль</b> (минимум 4 символа):"
-        if lang == "ru"
-        else "Now enter a <b>password</b> (at least 4 characters):"
-        if lang == "en"
-        else "Endi <b>parol</b> kiriting (kamida 4 ta belgi):"
-    )
-    await message.answer(txt)
-
-
-@router.message(AuthStates.reg_password, F.text)
-async def process_reg_password(message: Message, state: FSMContext) -> None:
-    uid = message.from_user.id if message.from_user else 0
-    lang = _get_user_lang(uid)
-    first_name = (
-        message.from_user.first_name
-        if message.from_user and message.from_user.first_name
-        else "Do‘stim"
-    )
-    password = (message.text or "").strip()
-    if len(password) < 4:
-        await message.answer("Parol kamida 4 ta belgidan iborat bo‘lsin:")
-        return
-
-    data = await state.get_data()
-    login = (data.get("reg_login") or "").strip().lower()
-    if not login:
-        await state.clear()
-        await message.answer("Qaytadan ro‘yxatdan o‘tishni bosing:", reply_markup=auth_keyboard(lang))
-        return
-
-    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("UPDATE accounts SET telegram_user_id = NULL WHERE telegram_user_id = ?", (uid,))
-        conn.execute(
-            "INSERT INTO accounts (login, password_hash, telegram_user_id, created_at) VALUES (?, ?, ?, ?)",
-            (login, _hash_password(password), uid, now_str),
-        )
-        conn.commit()
-
-    try:
-        await message.delete()
-    except Exception:
-        pass
-
+@router.message(F.text.in_(ALL_LANG_BTNS))
+async def ask_language_change(message: Message, state: FSMContext) -> None:
     await state.clear()
     await message.answer(
-        f"✅ Ro‘yxatdan o‘tish yakunlandi (<code>{html.escape(login)}</code>)!\n"
-        f"Keling, <b>{html.escape(first_name)}</b>, tanishib olaylik — siz kim sifatida kirdingiz?",
-        reply_markup=onboarding_keyboard(lang),
-    )
-    await message.answer(
-        "Asosiy menyu tayyor:",
-        reply_markup=main_menu_keyboard(lang),
-    )
-
-
-@router.message(F.text.in_(ALL_LOGIN_BTNS))
-async def start_login(message: Message, state: FSMContext) -> None:
-    await state.clear()
-    uid = message.from_user.id if message.from_user else 0
-    lang = _get_user_lang(uid)
-    await state.set_state(AuthStates.login_username)
-    txt = (
-        "Введите ваш <b>логин</b>:"
-        if lang == "ru"
-        else "Enter your <b>login</b>:"
-        if lang == "en"
-        else "Loginingizni kiriting:"
-    )
-    await message.answer(txt, reply_markup=cancel_inline_keyboard(lang))
-
-
-@router.message(AuthStates.login_username, F.text)
-async def process_login_username(message: Message, state: FSMContext) -> None:
-    uid = message.from_user.id if message.from_user else 0
-    lang = _get_user_lang(uid)
-    login = (message.text or "").strip().lower()
-    if not login:
-        await message.answer("Loginingizni kiriting:")
-        return
-
-    await state.update_data(login_username=login)
-    await state.set_state(AuthStates.login_password)
-    txt = (
-        "Введите <b>пароль</b>:"
-        if lang == "ru"
-        else "Enter your <b>password</b>:"
-        if lang == "en"
-        else "Parolingizni kiriting:"
-    )
-    await message.answer(txt)
-
-
-@router.message(AuthStates.login_password, F.text)
-async def process_login_password(message: Message, state: FSMContext) -> None:
-    uid = message.from_user.id if message.from_user else 0
-    lang = _get_user_lang(uid)
-    first_name = (
-        message.from_user.first_name
-        if message.from_user and message.from_user.first_name
-        else "Do‘stim"
-    )
-    password = (message.text or "").strip()
-    data = await state.get_data()
-    login = (data.get("login_username") or "").strip().lower()
-
-    try:
-        await message.delete()
-    except Exception:
-        pass
-
-    if not login or not password:
-        await state.clear()
-        await message.answer(
-            "❌ Login yoki parol noto‘g‘ri. Qaytadan kirish tugmasini bosing.",
-            reply_markup=auth_keyboard(lang),
-        )
-        return
-
-    with sqlite3.connect(DB_PATH) as conn:
-        row = conn.execute(
-            "SELECT password_hash FROM accounts WHERE login = ?",
-            (login,),
-        ).fetchone()
-        if not row or not _verify_password(password, str(row[0])):
-            await state.clear()
-            await message.answer(
-                "❌ Login yoki parol noto‘g‘ri. Qaytadan kirish tugmasini bosing.",
-                reply_markup=auth_keyboard(lang),
-            )
-            return
-
-        conn.execute("UPDATE accounts SET telegram_user_id = NULL WHERE telegram_user_id = ?", (uid,))
-        conn.execute("UPDATE accounts SET telegram_user_id = ? WHERE login = ?", (uid, login))
-        conn.commit()
-
-    await state.clear()
-    await message.answer(
-        f"✅ Xush kelibsiz, <b>{html.escape(first_name)}</b> (<code>{html.escape(login)}</code>)!\n"
-        "Tanishib olaylik — qaysi yo‘nalish bo‘yicha kirdingiz?",
-        reply_markup=onboarding_keyboard(lang),
-    )
-    await message.answer(
-        "Asosiy menyu:",
-        reply_markup=main_menu_keyboard(lang),
+        "Tilni tanlang / Выберите язык / Choose language:",
+        reply_markup=language_keyboard(),
     )
 
 
 # ==================== ADMIN BUYRUQLARI ====================
-
-@router.message(Command("adduser"))
-async def cmd_adduser(message: Message) -> None:
-    uid = message.from_user.id if message.from_user else 0
-    if ADMIN_ID is None or uid != ADMIN_ID:
-        await message.answer("Bu buyruq faqat administrator uchun.")
-        return
-
-    parts = (message.text or "").split()
-    if len(parts) < 3:
-        await message.answer("Foydalanish: <code>/adduser login parol</code>")
-        return
-
-    login = parts[1].strip().lower()
-    password = parts[2].strip()
-    if not re.fullmatch(r"[a-z0-9_]{4,24}", login) or len(password) < 4:
-        await message.answer("Login (4–24 belgi, a-z0-9_) va parol (kamida 4 belgi) talab qilinadi.")
-        return
-
-    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
-            """
-            INSERT INTO accounts (login, password_hash, telegram_user_id, created_at)
-            VALUES (?, ?, NULL, ?)
-            ON CONFLICT(login) DO UPDATE SET password_hash = excluded.password_hash
-            """,
-            (login, _hash_password(password), now_str),
-        )
-        conn.commit()
-
-    await message.answer(
-        f"✅ Hisob saqlandi:\n• Login: <code>{html.escape(login)}</code>\n• Parol: <code>{html.escape(password)}</code>"
-    )
-
 
 @router.message(Command("users"))
 async def cmd_users(message: Message) -> None:
@@ -1123,12 +938,11 @@ async def cmd_users(message: Message) -> None:
         return
 
     lines = [f"<b>👥 Foydalanuvchilar (jami: {total} ta, oxirgi {len(rows)} ta):</b>\n"]
-    for idx, (u_id, f_name, u_name, cnt, last_seen, acc_login, u_lang) in enumerate(rows, start=1):
-        login_tag = f" · Login: <code>{html.escape(str(acc_login))}</code>" if acc_login else ""
+    for idx, (u_id, f_name, u_name, cnt, last_seen, u_lang) in enumerate(rows, start=1):
         lines.append(
             f"{idx}. <b>{html.escape(str(f_name or '-'))}</b> "
             f"(<code>{html.escape(str(u_name or '-'))}</code>) · ID: <code>{u_id}</code>"
-            f"{login_tag} · [{html.escape(str(u_lang or 'uz'))}] · <b>{cnt}</b>x · <i>{html.escape(str(last_seen))}</i>"
+            f" · [{html.escape(str(u_lang or 'uz'))}] · <b>{cnt}</b>x · <i>{html.escape(str(last_seen))}</i>"
         )
 
     text_out = "\n".join(lines)
@@ -1253,9 +1067,9 @@ async def cmd_help(message: Message, state: FSMContext) -> None:
     lang = _get_user_lang(uid)
     await message.answer(
         "<b>GeoKadastr Pro — Buyruqlar va bo'limlar:</b>\n"
-        "• <code>/start</code> — til tanlash, tanishuv va menyuni yangilash\n"
-        "• <code>/logout</code> — hisobdan chiqish\n"
-        "• <code>/status</code> — tizim holati",
+        "• <code>/start</code> — til tanlash, kanal obunasi va menyu\n"
+        "• <code>/status</code> — tizim holati\n"
+        f"• Kanal: @{html.escape(REQUIRED_CHANNEL_USERNAME)}",
         reply_markup=main_menu_keyboard(lang),
     )
 
@@ -1264,11 +1078,11 @@ async def cmd_help(message: Message, state: FSMContext) -> None:
 async def cmd_status(message: Message) -> None:
     uid = message.from_user.id if message.from_user else 0
     lang = _get_user_lang(uid)
-    logged_login = _get_logged_in_login(uid) or "-"
     has_geo_fn = callable(getattr(gu, "geocode_text_address", None))
     await message.answer(
         "<b>Bot holati:</b>\n"
-        f"• Faol login: <code>{html.escape(logged_login)}</code> (<code>{html.escape(lang)}</code>)\n"
+        f"• Til: <code>{html.escape(lang)}</code>\n"
+        f"• Majburiy kanal: <code>@{html.escape(REQUIRED_CHANNEL_USERNAME)}</code>\n"
         f"• Rejim: <b>Webhook (<code>{html.escape(WEBHOOK_PATH)}</code>)</b>\n"
         f"• <code>BOT_TOKEN</code>: ✅ mavjud\n"
         f"• <code>BASE_URL</code>: ✅ {html.escape(BASE_URL)}\n"
@@ -1287,13 +1101,12 @@ async def cb_cancel(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     uid = callback.from_user.id if callback.from_user else 0
     lang = _get_user_lang(uid)
-    kb = main_menu_keyboard(lang) if _get_logged_in_login(uid) else auth_keyboard(lang)
     if callback.message:
         try:
             await callback.message.edit_reply_markup(reply_markup=None)
         except Exception:
             pass
-        await callback.message.answer("Amal bekor qilindi.", reply_markup=kb)
+        await callback.message.answer("Amal bekor qilindi.", reply_markup=main_menu_keyboard(lang))
     await callback.answer("Bekor qilindi")
 
 
@@ -1595,17 +1408,16 @@ async def show_info(message: Message, state: FSMContext) -> None:
     await state.clear()
     uid = message.from_user.id if message.from_user else 0
     lang = _get_user_lang(uid)
-    logged_login = _get_logged_in_login(uid) or "-"
     await message.answer(
         "<b>GeoKadastr Pro — Ma'lumot</b>\n"
-        f"• Faol hisob: <code>{html.escape(logged_login)}</code> · Til: <code>{html.escape(lang)}</code>\n"
+        f"• Til: <code>{html.escape(lang)}</code> · Kanal: <code>@{html.escape(REQUIRED_CHANNEL_USERNAME)}</code>\n"
         "• Manzil va koordinata aniqlash\n"
         "• Masofa, azimut va maydon hisoblash\n"
         "• Lokatsiya yuborilganda xarita sxemasi\n"
         "• CAD / SHP / KML / KMZ / GeoJSON / CSV konvertor\n"
         "• PDF hujjatlarni birlashtirish\n"
         "• AI Kadastr Ekspert va Mini App xaritasi\n"
-        "• Buyruqlar: <code>/start</code>, <code>/help</code>, <code>/status</code>, <code>/logout</code>",
+        "• Buyruqlar: <code>/start</code>, <code>/help</code>, <code>/status</code>",
         reply_markup=main_menu_keyboard(lang),
     )
 
@@ -1699,7 +1511,9 @@ def main() -> None:
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
     dp = Dispatcher(storage=_build_storage())
-    dp.message.middleware(AuthMiddleware())
+    sub_mw = SubscriptionMiddleware()
+    dp.message.middleware(sub_mw)
+    dp.callback_query.middleware(sub_mw)
     dp.include_router(router)
     dp.startup.register(on_startup)
 
