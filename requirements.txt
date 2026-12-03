@@ -1,10 +1,11 @@
 aiogram>=3.10.0
 aiohttp
+google-genai>=1.0.0
 pyproj
 geopandas
-shapely
+shapely>=2.0.0
 staticmap
-ezdxf
+ezdxf>=1.1.0
 geographiclib
 pandas
 openpyxl
@@ -14,6 +15,4 @@ requests
 geopy
 Pillow
 pypdf
-ezdxf>=1.1.0
 pyshp>=2.3.1
-shapely>=2.0.0
