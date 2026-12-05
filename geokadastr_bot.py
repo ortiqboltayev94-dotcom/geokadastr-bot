@@ -17,6 +17,7 @@ import database as db
 import geo_converter
 import geo_utils
 import texts
+from feature_handlers import router as feature_router
 
 logging.basicConfig(
     level=logging.INFO,
@@ -167,7 +168,7 @@ def _set_vip_safe(user_id: int, days: int = 30) -> bool:
 
 
 # =========================================================
-# ASOSIY _call_ai_expert FUNKSIYASI ("ATKAЗ BERMAYDIGAN")
+# ASOSIY _call_ai_expert FUNKSIYASI (ATKAЗ BERMAYDIGAN)
 # =========================================================
 def _call_ai_expert(
     user_text: str,
@@ -178,7 +179,6 @@ def _call_ai_expert(
     clean_text = (user_text or "").strip()
     agent = _get_ai_agent()
 
-    # 1. Rasm bo'lmasa, avval Agent + RAG + Tools orqali javob olamiz
     if clean_text and image_bytes is None and agent is not None:
         try:
             agent_ans = agent.run(user_message=clean_text, history=history)
@@ -187,7 +187,6 @@ def _call_ai_expert(
         except Exception as exc:
             logger.warning("CadastreAIAgent.run xatosi, fallbackga o'tilmoqda: %s", exc)
 
-    # 2. Agar mavjud bo'lsa, Gemini helper funksiyasini chaqiramiz
     if "_call_gemini_api" in globals() and callable(globals()["_call_gemini_api"]):
         try:
             gem_ans, gem_err = globals()["_call_gemini_api"](
@@ -200,7 +199,6 @@ def _call_ai_expert(
         except Exception as exc:
             logger.warning("_call_gemini_api istisnosi: %s", exc)
 
-    # 3. Agar mavjud bo'lsa, OpenAI helper funksiyasini chaqiramiz
     if "_call_openai_api" in globals() and callable(globals()["_call_openai_api"]):
         try:
             oa_ans, oa_err = globals()["_call_openai_api"](
@@ -213,7 +211,6 @@ def _call_ai_expert(
         except Exception as exc:
             logger.warning("_call_openai_api istisnosi: %s", exc)
 
-    # 4. Tashqi APIlar ishlamasa ham bazadagi RAG + yo'riqnoma bilan javob berish
     if agent is not None:
         try:
             local_ans = agent._local_non_failing_answer(clean_text or "kadastr")
@@ -267,6 +264,9 @@ def _main_menu_text(user_id: int) -> str:
         "• Kadastr, yer munosabatlari va normativ hujjatlar bo‘yicha savollar;\n"
         "• Muhofaza zonalari, poligon maydoni/bo‘lish va RTK konvertatsiya;\n"
         "• PDF hujjatlarni birlashtirish yoki sahifalarini o‘chirish.\n\n"
+        "Saqlangan obyektlar: /favorites | Qidiruv tarixi: /history\n"
+        "Kadastr izohi: /note <raqam> | <izoh>\n"
+        "Bildirishnoma kuzatuvi: /watch region <hudud> yoki /watch object <raqam>\n\n"
         "Savolingizni yozing yoki kerakli faylni yuboring."
     )
 
@@ -286,6 +286,8 @@ async def cmd_start(message: Message, bot: Bot) -> None:
             reply_markup=_subscription_keyboard(),
         )
         return
+    if message.from_user:
+        db.register_user(user_id, message.from_user.full_name, message.from_user.username)
     await message.answer(_main_menu_text(user_id), parse_mode=ParseMode.MARKDOWN)
 
 
@@ -342,6 +344,11 @@ async def handle_text_message(message: Message, bot: Bot) -> None:
 
     history = _get_history_safe(user_id, limit=8)
     _save_history_safe(user_id, "user", text)
+    try:
+        db.add_search_history(user_id, text)
+        db.log_activity(user_id, "message")
+    except Exception as exc:
+        logger.warning("Faollik/qidiruv tarixini saqlashda xato: %s", exc)
 
     reply = await asyncio.to_thread(
         _call_ai_expert,
@@ -388,6 +395,8 @@ def main() -> None:
         default=DefaultBotProperties(parse_mode=ParseMode.MARKDOWN),
     )
     dp = Dispatcher()
+    # Register command-specific feature handlers before the catch-all F.text handler.
+    dp.include_router(feature_router)
     dp.include_router(router)
     dp.startup.register(on_startup)
     dp.shutdown.register(on_shutdown)
