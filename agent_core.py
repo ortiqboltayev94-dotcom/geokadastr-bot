@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -12,6 +13,19 @@ from google.genai import types
 from google.genai.errors import APIError
 
 import geo_utils
+
+# =========================================================
+# LOG SOZLAMALARI
+# =========================================================
+logger = logging.getLogger("cadastre_agent")
+if not logger.handlers:
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter(
+        "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S"
+    ))
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
 
 
 # =========================================================
@@ -80,23 +94,14 @@ class NormativeRAG:
 
     def count_docs(self) -> int:
         with self._connect() as conn:
-            row = conn.execute("SELECT COUNT(*) AS cnt FROM normative_docs WHERE status = 'amaldagi'").fetchone()
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM normative_docs WHERE status = 'amaldagi'"
+            ).fetchone()
             return int(row["cnt"]) if row else 0
 
     def add_chunks(self, chunks: List[Dict[str, str]]) -> int:
         """
-        Bazaga yangi normativ bandlar qo'shadi:
-        [
-            {
-                "doc_title": "O'zbekiston Respublikasi Yer kodeksi",
-                "doc_number": "152-I-son",
-                "article_ref": "36-modda",
-                "land_category": "qishloq xo'jaligi",
-                "status": "amaldagi",
-                "source_url": "https://lex.uz/...",
-                "content": "..."
-            }
-        ]
+        Bazaga yangi normativ bandlar qo'shadi.
         """
         inserted = 0
         with self._connect() as conn:
@@ -126,11 +131,14 @@ class NormativeRAG:
 
     @staticmethod
     def _tokenize_uz(text: str) -> List[str]:
-        tokens = re.findall(r"[A-Za-z0-9Oʻo‘Gʻg‘ShshChchYoʻyo‘Yaʻya‘’`-]{2,}", (text or "").lower())
+        tokens = re.findall(
+            r"[A-Za-z0-9Oʻo'Gʻg'ShshChchYo'yo'Ya'ya''`-]{2,}",
+            (text or "").lower(),
+        )
         stop = {
             "va", "bilan", "uchun", "ham", "bu", "shu", "da", "ga", "dan",
             "ning", "esa", "yoki", "agar", "qanday", "nima", "bo'yicha", "haqida",
-            "kerak", "mumkin", "bo'ladi", "qilish", "ber", "bering", "chiqadi"
+            "kerak", "mumkin", "bo'ladi", "qilish", "ber", "bering", "chiqadi",
         }
         return [t for t in tokens if t not in stop]
 
@@ -203,9 +211,9 @@ class CadastreToolRegistry:
     """
     Agent chaqiradigan funksiyalar:
     - search_normative_docs: normativ hujjatlardan modda/band qidirish
-    - check_protection_zones: muhofaza zonalari (shu jumladan daryo/suv) tekshiruvi
+    - check_protection_zones: muhofaza zonalari tekshiruvi
     - convert_rtk_and_split_polygon: RTK konvertatsiya va poligonni teng bo'lish
-    - process_pdf_document: PDF birlashtirish va sahifalarni o'chirish (pypdf)
+    - process_pdf_document: PDF birlashtirish va sahifalarni o'chirish
     - get_cadastre_workflow_guide: amaliy kadastr/toposyomka/hujjat tartibi
     """
 
@@ -260,8 +268,7 @@ class CadastreToolRegistry:
             "buffer_meters": buffer_meters,
             "note": (
                 "Avtomatik geo-qatlam funksiyasi chaqirilmadi. Uchastka yoki daryo/kanal/yo'l/elektroliniya "
-                "yaqinligini aniqlash uchun aniq koordinatalar (WGS84 / mahalliy tizim) yoki GeoJSON yuboring "
-                "va tegishli muhofaza zonasi qatlami bilan solishtiring."
+                "yaqinligini aniqlash uchun aniq koordinatalar (WGS84 / mahalliy tizim) yoki GeoJSON yuboring."
             ),
         }
 
@@ -358,12 +365,12 @@ class CadastreToolRegistry:
             ]
         elif any(k in t for k in ("pdf", "hujjat", "birlashtir", "sahifa")):
             steps = [
-                "1. Kerakli PDF fayllarni tartib bilan yuboring yoki o'chiriladigan sahifa raqamlarini aniq ko'rsating (masalan: 1- va 3-bet).",
+                "1. Kerakli PDF fayllarni tartib bilan yuboring yoki o'chiriladigan sahifa raqamlarini aniq ko'rsating.",
                 "2. Natijaviy PDF fayldagi sahifalar ketma-ketligi va matn/skaner o'qilishini tekshiring.",
             ]
         else:
             steps = [
-                "1. Savolni yoki vazifani aniqroq yozing: qaysi yer toifasi, qanday hujjat yoki qaysi geo-amal (maydon, muhofaza zonasi, RTK, poligon bo'lish, PDF) kerakligini ko'rsating.",
+                "1. Savolni yoki vazifani aniqroq yozing: qaysi yer toifasi, qanday hujjat yoki qaysi geo-amal kerakligini ko'rsating.",
                 "2. Agar aniq modda/band kerak bo'lsa, normativ bazaga tegishli hujjat/qaror matni kiritilganligini tekshiring.",
             ]
         return {"topic": topic, "steps": steps}
@@ -463,7 +470,38 @@ class CadastreToolRegistry:
 
 
 # =========================================================
-# 3. "ATKAz BERMAYDIGAN" AGENT (GEMINI + OPENAI + LOCAL RAG)
+# 3. MODEL NOMLARI — 2026 YILDA ISHLOVDAGI MODELLAR
+# =========================================================
+# ESKIRGAN/O'CHIRILGAN MODELLAR (ISHLATMANG!):
+#   - gemini-2.5-flash      → DEPRECATED (3.5-flash-lite ga yo'naltiriladi)
+#   - gemini-2.0-flash      → SHUT DOWN (butunlay o'chirilgan!)
+#   - gemini-flash-latest   → alias, eski modelga yo'nalishi mumkin
+#
+# HOZIRGI ISHLOVDAGI MODELLAR (2026):
+#   - gemini-3.8-flash      → eng yaxshi previous-gen Flash (tavsiya etiladi)
+#   - gemini-3.6-flash      → previous-gen Flash
+#   - gemini-3.5-flash-lite → tez va arzon
+#   - gemini-4-hydrogen     → eng yangi, kundalik vazifalar uchun
+#   - gemini-4-neon         → kuchli va tez
+#
+# OpenAI:
+#   - gpt-4o-mini          → arzon va tez
+#   - gpt-4o               → kuchliroq
+
+GEMINI_MODELS_PRIMARY = [
+    "gemini-3.8-flash",       # Asosiy — eng barqaror previous-gen
+    "gemini-3.6-flash",       # Zaxira — previous-gen
+    "gemini-4-hydrogen",      # Yangi avlod — tez va arzon
+]
+
+GEMINI_MODELS_FALLBACK = [
+    "gemini-3.5-flash-lite",  # Eng arzon va tez
+    "gemini-2.5-flash-lite",  # Legacy, hali xizmatda
+]
+
+
+# =========================================================
+# 4. "ATKAZ BERMAYDIGAN" AGENT (GEMINI + OPENAI + LOCAL RAG)
 # =========================================================
 SYSTEM_PROMPT = """
 Siz O'zbekiston kadastr, yer munosabatlari va geodeziya/GIS yo'nalishidagi AI Kadastr Ekspertisiz.
@@ -481,8 +519,8 @@ class CadastreAIAgent:
         rag: NormativeRAG,
         gemini_api_key: Optional[str] = None,
         openai_api_key: Optional[str] = None,
-        primary_model: str = "gemini-2.5-flash",
-        fallback_model: str = "gemini-2.0-flash",
+        primary_models: Optional[List[str]] = None,
+        fallback_models: Optional[List[str]] = None,
         openai_model: str = "gpt-4o-mini",
         max_retries: int = 2,
         max_tool_steps: int = 5,
@@ -490,6 +528,7 @@ class CadastreAIAgent:
         self.rag = rag
         self.tools = CadastreToolRegistry(rag)
 
+        # --- Gemini API ---
         g_key = (
             gemini_api_key
             or os.getenv("GEMINI_API_KEY")
@@ -497,44 +536,91 @@ class CadastreAIAgent:
             or ""
         ).strip()
         self.gemini_client = genai.Client(api_key=g_key) if g_key else None
+        if not self.gemini_client:
+            logger.warning("⚠️ Gemini API kalit topilmadi! GEMINI_API_KEY env o'zgaruvchisini tekshiring.")
 
-        self.openai_key = (openai_api_key or os.getenv("OPENAI_API_KEY") or "").strip()
-        self.openai_model = (os.getenv("OPENAI_MODEL") or openai_model).strip()
-        if self.openai_model in ("gpt-5.5", "gpt-5"):
-            self.openai_model = "gpt-4o-mini"
-
-        models_raw = [primary_model, fallback_model]
+        # Model ro'yxatini shakllantirish
+        primary = primary_models or GEMINI_MODELS_PRIMARY
+        fallback = fallback_models or GEMINI_MODELS_FALLBACK
         self.gemini_models: List[str] = []
-        for m in models_raw:
+        for m in list(primary) + list(fallback):
             m_clean = (m or "").strip()
             if m_clean and m_clean not in self.gemini_models:
                 self.gemini_models.append(m_clean)
+
+        if not self.gemini_models:
+            logger.error("❌ Hech qanday Gemini modeli ko'rsatilmagan!")
+
+        # --- OpenAI API ---
+        self.openai_key = (openai_api_key or os.getenv("OPENAI_API_KEY") or "").strip()
+        self.openai_model = (os.getenv("OPENAI_MODEL") or openai_model).strip()
+        # gpt-5/5.5 hali mavjud emas, fallback
+        if self.openai_model in ("gpt-5.5", "gpt-5"):
+            self.openai_model = "gpt-4o-mini"
 
         self.max_retries = max(1, max_retries)
         self.max_tool_steps = max(1, max_tool_steps)
         self.gemini_tools = [types.Tool(function_declarations=self.tools.to_gemini_declarations())]
 
+        # Xato statistikalarini kuzatish
+        self._error_counts: Dict[str, int] = {}
+
+    def _track_error(self, model: str, error_type: str) -> None:
+        """Xato statistikasini kuzatish."""
+        key = f"{model}:{error_type}"
+        self._error_counts[key] = self._error_counts.get(key, 0) + 1
+
     @staticmethod
     def _is_retryable(exc: Exception) -> bool:
+        """
+        Faqat haqiqiy vaqtinchalik xatolarni retry qilish.
+        404 (model topilmadi) — retry QILMANG, boshqa modelga o'ting!
+        """
         msg = str(exc).lower()
         code = getattr(exc, "code", None)
         status_code = getattr(exc, "status_code", None)
-        if code in (404, 429, 500, 502, 503, 504) or status_code in (404, 429, 500, 502, 503, 504):
+
+        # 404 = model topilmadi yoki endpoint mavjud emas → retry QILMANG
+        if code == 404 or status_code == 404:
+            return False
+
+        # 400, 401, 403 = noto'g'ri so'rov / kalit → retry QILMANG
+        if code in (400, 401, 403) or status_code in (400, 401, 403):
+            return False
+
+        # 429 = rate limit → retry QILING (lekin qisqa kutish bilan)
+        if code == 429 or status_code == 429:
             return True
-        tokens = (
-            "404", "429", "500", "502", "503", "504",
-            "not_found", "unavailable", "rate", "quota", "deadline", "timeout", "timed out"
+
+        # 500, 502, 503, 504 = server xatosi → retry QILING
+        if code in (500, 502, 503, 504) or status_code in (500, 502, 503, 504):
+            return True
+
+        # Xabar matnidan aniqlash
+        non_retryable_tokens = ("not_found", "not found", "404", "invalid", "permission", "unauthorized")
+        if any(tok in msg for tok in non_retryable_tokens):
+            return False
+
+        retryable_tokens = (
+            "429", "500", "502", "503", "504",
+            "unavailable", "rate", "quota", "deadline", "timeout", "timed out",
+            "resource_exhausted", "internal",
         )
-        return any(tok in msg for tok in tokens)
+        return any(tok in msg for tok in retryable_tokens)
 
     def _call_gemini(self, contents: List[types.Content]) -> Optional[types.GenerateContentResponse]:
+        """
+        Gemini API ni chaqirish. Modellarni ketma-ket urinish qiladi.
+        Agar bir model ishlamasa, darhol keyingisiga o'tadi.
+        """
         if not self.gemini_client:
             return None
 
         for model_name in self.gemini_models:
             for attempt in range(1, self.max_retries + 1):
                 try:
-                    return self.gemini_client.models.generate_content(
+                    logger.info(f"Gemini chaqirilmoqda: model={model_name}, attempt={attempt}")
+                    response = self.gemini_client.models.generate_content(
                         model=model_name,
                         contents=contents,
                         config=types.GenerateContentConfig(
@@ -543,18 +629,48 @@ class CadastreAIAgent:
                             temperature=0.2,
                         ),
                     )
-                except (APIError, TimeoutError, Exception) as exc:
+                    logger.info(f"✅ Gemini javob oldi: model={model_name}")
+                    return response
+
+                except Exception as exc:
+                    error_type = type(exc).__name__
+                    error_msg = str(exc)[:200]
+                    self._track_error(model_name, error_type)
+
                     if not self._is_retryable(exc):
-                        break
+                        logger.warning(
+                            f"⛔ Gemini {model_name} — retry qilinmaydigan xato "
+                            f"({error_type}): {error_msg}"
+                        )
+                        break  # Boshqa modelga o'tish
+
                     if attempt < self.max_retries:
-                        time.sleep(min(1.5 * attempt, 4.0))
+                        wait = min(2.0 * attempt, 5.0)
+                        logger.warning(
+                            f"⏳ Gemini {model_name} — xato ({error_type}), "
+                            f"{wait}s kutib qayta urinish..."
+                        )
+                        time.sleep(wait)
+                    else:
+                        logger.warning(
+                            f"❌ Gemini {model_name} — barcha urinishlar tugadi "
+                            f"({error_type}): {error_msg}"
+                        )
+
+        logger.error("❌ Barcha Gemini modellari ishlamadi!")
         return None
 
-    def _call_openai_fallback(self, user_message: str, history: Optional[List[Dict[str, str]]]) -> Optional[str]:
+    def _call_openai_fallback(
+        self,
+        user_message: str,
+        history: Optional[List[Dict[str, str]]],
+    ) -> Optional[str]:
+        """OpenAI API fallback — rate limit (429) da qayta urinish qiladi."""
         if not self.openai_key:
+            logger.info("ℹ️ OpenAI kalit yo'q, fallback o'tkazildi.")
             return None
 
-        # Avval bazadan mos bandlarni olib, OpenAI ga kontekst sifatida beramiz
+        # Bazadan mos bandlarni olib, kontekst sifatida beramiz
         rag_hits = self.rag.search(query=user_message, limit=4)
         context_block = ""
         if rag_hits:
@@ -588,30 +704,96 @@ class CadastreAIAgent:
             method="POST",
         )
 
-        try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                choices = data.get("choices") or []
-                if choices:
-                    content = ((choices[0].get("message") or {}).get("content") or "").strip()
-                    if content:
-                        return content
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, Exception):
-            return None
+        # OpenAI uchun maxsus retry (429 rate limit)
+        max_openai_retries = 2
+        for attempt in range(1, max_openai_retries + 1):
+            try:
+                logger.info(f"OpenAI chaqirilmoqda: model={self.openai_model}, attempt={attempt}")
+                with urllib.request.urlopen(req, timeout=25) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    choices = data.get("choices") or []
+                    if choices:
+                        content = ((choices[0].get("message") or {}).get("content") or "").strip()
+                        if content:
+                            logger.info(f"✅ OpenAI javob oldi: model={self.openai_model}")
+                            return content
+
+            except urllib.error.HTTPError as http_err:
+                status = http_err.code
+                self._track_error(self.openai_model, f"HTTP_{status}")
+
+                if status == 429:
+                    if attempt < max_openai_retries:
+                        wait = min(3.0 * attempt, 8.0)
+                        logger.warning(
+                            f"⏳ OpenAI 429 (rate limit), {wait}s kutib qayta urinish..."
+                        )
+                        time.sleep(wait)
+                        # Yangi request object yaratish kerak (oldini ishlatib bo'ldi)
+                        req = urllib.request.Request(
+                            "https://api.openai.com/v1/chat/completions",
+                            data=payload,
+                            headers={
+                                "Content-Type": "application/json",
+                                "Authorization": f"Bearer {self.openai_key}",
+                            },
+                            method="POST",
+                        )
+                        continue
+                    else:
+                        logger.warning(f"❌ OpenAI 429 — barcha urinishlar tugadi.")
+                        return None
+                elif status in (401, 403):
+                    logger.error(f"❌ OpenAI {status} — kalit noto'g'ri yoki ruxsat yo'q.")
+                    return None
+                else:
+                    logger.warning(f"❌ OpenAI HTTP {status}: {str(http_err)[:200]}")
+                    return None
+
+            except (urllib.error.URLError, TimeoutError, Exception) as exc:
+                self._track_error(self.openai_model, type(exc).__name__)
+                if attempt < max_openai_retries:
+                    wait = min(2.0 * attempt, 5.0)
+                    logger.warning(f"⏳ OpenAI xato, {wait}s kutib qayta urinish: {exc}")
+                    time.sleep(wait)
+                    req = urllib.request.Request(
+                        "https://api.openai.com/v1/chat/completions",
+                        data=payload,
+                        headers={
+                            "Content-Type": "application/json",
+                            "Authorization": f"Bearer {self.openai_key}",
+                        },
+                        method="POST",
+                    )
+                    continue
+                logger.warning(f"❌ OpenAI barcha urinishlar tugadi: {exc}")
+                return None
+
         return None
 
     def _local_non_failing_answer(self, user_message: str) -> str:
         """
-        Tashqi AI (Gemini va OpenAI) vaqtincha 503/429/timeout bersa ham
-        foydalanuvchiga 'atkaz' bermasdan bazadagi hujjatlar va amaliy yo'riqnoma bilan javob beradi.
+        Tashqi AI (Gemini va OpenAI) ishlamasa ham
+        foydalanuvchiga bazadagi hujjatlar va amaliy yo'riqnoma bilan javob beradi.
+        Bu metod HECH QACHON bo'sh javob qaytarmaydi.
         """
-        docs = self.rag.search(query=user_message, limit=4)
-        guide = self.tools.get_cadastre_workflow_guide(user_message)
+        try:
+            docs = self.rag.search(query=user_message, limit=4)
+        except Exception as exc:
+            logger.error(f"RAG qidiruv xatosi: {exc}")
+            docs = []
+
+        try:
+            guide = self.tools.get_cadastre_workflow_guide(user_message)
+        except Exception as exc:
+            logger.error(f"Workflow guide xatosi: {exc}")
+            guide = {"topic": user_message, "steps": []}
 
         lines: List[str] = []
+
         if docs:
             lines.append(
-                "📌 Tashqi AI serverlar vaqtincha yuklama/limit (503/429) sabab javob bermadi, "
+                "📌 Tashqi AI serverlar vaqtincha band yoki limitda (503/429), "
                 "lekin normativ hujjatlar bazasidan quyidagi mos ma'lumotlar topildi:\n"
             )
             for idx, doc in enumerate(docs, start=1):
@@ -635,8 +817,10 @@ class CadastreAIAgent:
 
         lines.append(
             "\n💡 Agar kerak bo'lsa, savolni aniqroq yozing (yer toifasi, maydon/koordinata yoki "
-            "PDF/RTK/poligon vazifasi) — men bazadagi vositalar va ma'lumotlar asosida javob berishda davom etaman."
+            "PDF/RTK/poligon vazifasi) — men bazadagi vositalar va ma'lumotlar asosida "
+            "javob berishda davom etaman."
         )
+
         return "\n".join(lines)
 
     def run(
@@ -644,59 +828,147 @@ class CadastreAIAgent:
         user_message: str,
         history: Optional[List[Dict[str, str]]] = None,
     ) -> str:
+        """
+        Asosiy agent tsikli:
+        1. Gemini + Tool Calling
+        2. OpenAI fallback
+        3. Lokal RAG + amaliy yo'riqnoma ("atkaz" bermasdan javob)
+
+        HECH QACHON "AI javobini olib bo'lmadi" xabarini qaytarmaydi!
+        """
         clean_msg = (user_message or "").strip()
         if not clean_msg:
-            return "Savol yoki vazifani matn ko‘rinishida yuboring."
+            return "Savol yoki vazifani matn ko'rinishida yuboring."
 
-        contents: List[types.Content] = []
-        for item in (history or [])[-8:]:
-            role = "user" if item.get("role") == "user" else "model"
-            txt = (item.get("text") or "").strip()
-            if txt:
-                contents.append(types.Content(role=role, parts=[types.Part.from_text(text=txt)]))
+        # --- 1-bosqich: Gemini + Tool Calling ---
+        try:
+            contents: List[types.Content] = []
+            for item in (history or [])[-8:]:
+                role = "user" if item.get("role") == "user" else "model"
+                txt = (item.get("text") or "").strip()
+                if txt:
+                    contents.append(types.Content(role=role, parts=[types.Part.from_text(text=txt)]))
 
-        contents.append(types.Content(role="user", parts=[types.Part.from_text(text=clean_msg)]))
+            contents.append(types.Content(role="user", parts=[types.Part.from_text(text=clean_msg)]))
 
-        # 1-bosqich: Gemini + Tool Calling
-        for _ in range(self.max_tool_steps):
-            response = self._call_gemini(contents)
-            if response is None:
-                break
+            for step in range(self.max_tool_steps):
+                response = self._call_gemini(contents)
+                if response is None:
+                    logger.info(f"Gemini javob bermadi, {step + 1}-qadamda fallback ga o'tish.")
+                    break
 
-            candidate = response.candidates[0] if response.candidates else None
-            if not candidate or not candidate.content or not candidate.content.parts:
-                break
+                candidate = response.candidates[0] if response.candidates else None
+                if not candidate or not candidate.content or not candidate.content.parts:
+                    break
 
-            contents.append(candidate.content)
+                contents.append(candidate.content)
 
-            function_calls = [
-                part.function_call
-                for part in candidate.content.parts
-                if getattr(part, "function_call", None) is not None
-            ]
+                function_calls = [
+                    part.function_call
+                    for part in candidate.content.parts
+                    if getattr(part, "function_call", None) is not None
+                ]
 
-            if not function_calls:
-                final_text = (response.text or "").strip()
-                if final_text:
-                    return final_text
-                break
+                if not function_calls:
+                    final_text = (response.text or "").strip()
+                    if final_text:
+                        logger.info("✅ Gemini to'g'ridan-to'g'ri javob qaytardi.")
+                        return final_text
+                    break
 
-            tool_parts: List[types.Part] = []
-            for fc in function_calls:
-                fc_args = dict(fc.args) if fc.args else {}
-                tool_res = self.tools.execute(fc.name, fc_args)
-                tool_parts.append(
-                    types.Part.from_function_response(
-                        name=fc.name,
-                        response={"result": tool_res},
+                # Tool calling
+                tool_parts: List[types.Part] = []
+                for fc in function_calls:
+                    fc_args = dict(fc.args) if fc.args else {}
+                    logger.info(f"🔧 Tool chaqirildi: {fc.name}({fc_args})")
+                    tool_res = self.tools.execute(fc.name, fc_args)
+                    tool_parts.append(
+                        types.Part.from_function_response(
+                            name=fc.name,
+                            response={"result": tool_res},
+                        )
                     )
-                )
-            contents.append(types.Content(role="user", parts=tool_parts))
+                contents.append(types.Content(role="user", parts=tool_parts))
 
-        # 2-bosqich: OpenAI fallback (agar kalit mavjud va ishlayotgan bo'lsa)
-        openai_reply = self._call_openai_fallback(clean_msg, history)
-        if openai_reply:
-            return openai_reply
+        except Exception as exc:
+            logger.error(f"Gemini agent tsiklida kutilmagan xato: {exc}")
 
-        # 3-bosqich: Lokal RAG + amaliy yo'riqnoma ("atkaz" bermasdan javob)
+        # --- 2-bosqich: OpenAI fallback ---
+        try:
+            openai_reply = self._call_openai_fallback(clean_msg, history)
+            if openai_reply:
+                return openai_reply
+        except Exception as exc:
+            logger.error(f"OpenAI fallback da xato: {exc}")
+
+        # --- 3-bosqich: Lokal RAG + amaliy yo'riqnoma ---
+        logger.info("📚 Lokal RAG javob berilmoqda (tashqi AI ishlamadi).")
         return self._local_non_failing_answer(clean_msg)
+
+    def get_error_stats(self) -> Dict[str, int]:
+        """Xato statistikasini qaytaradi (debug uchun)."""
+        return dict(self._error_counts)
+
+
+# =========================================================
+# 5. QO'SHIMCHA YORDAMCHI FUNKSIYALAR
+# =========================================================
+def create_agent(
+    db_path: str = "cadastre_bot.db",
+    gemini_api_key: Optional[str] = None,
+    openai_api_key: Optional[str] = None,
+) -> CadastreAIAgent:
+    """
+    Agentni yaratish uchun qulay factory funksiya.
+
+    Misol:
+        agent = create_agent(
+            db_path="cadastre_bot.db",
+            gemini_api_key="AIza...",
+            openai_api_key="sk-...",
+        )
+        reply = agent.run("Yer kodeksining 36-moddasi nima deydi?")
+        print(reply)
+    """
+    rag = NormativeRAG(db_path=db_path)
+    return CadastreAIAgent(
+        rag=rag,
+        gemini_api_key=gemini_api_key,
+        openai_api_key=openai_api_key,
+    )
+
+
+# =========================================================
+# 6. TELEGRAM BOT UCHUN INTEGRATSIYA NAMUNASI
+# =========================================================
+"""
+Agar siz Telegram bot ishlatayotgan bo'lsangiz, handler quyidagicha bo'lishi kerak:
+
+```python
+from cadastre_agent import create_agent
+
+agent = create_agent(
+    gemini_api_key=os.getenv("GEMINI_API_KEY"),
+    openai_api_key=os.getenv("OPENAI_API_KEY"),
+)
+
+async def handle_message(update, context):
+    user_text = update.message.text
+    chat_id = update.message.chat_id
+
+    # Typing indicator
+    await context.bot.send_chat_action(chat_id=chat_id, action="typing")
+
+    # Agent javobi — HECH QACHON bo'sh qaytmaydi
+    reply = agent.run(user_text)
+
+    # Javobni 4096 belgigacha bo'lish (Telegram limiti)
+    max_len = 4000
+    if len(reply) > max_len:
+        for i in range(0, len(reply), max_len):
+            chunk = reply[i:i + max_len]
+            await context.bot.send_message(chat_id=chat_id, text=chunk)
+    else:
+        await context.bot.send_message(chat_id=chat_id, text=reply)
+```
+"""
