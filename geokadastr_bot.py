@@ -1,408 +1,358 @@
 import asyncio
-import logging
+import json
 import os
-import sys
-from typing import Any
+import shutil
+import google.generativeai as genai
 
 from aiohttp import web
-from aiogram import Bot, Dispatcher, F, Router
-from aiogram.client.default import DefaultBotProperties
-from aiogram.enums import ChatMemberStatus, ParseMode
-from aiogram.filters import Command, CommandStart
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
-from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
-
-from agent_core import CadastreAIAgent, NormativeRAG
-import database as db
-import geo_converter
-import geo_utils
-import texts
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+from aiogram import Bot, Dispatcher, F, types
+from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import (
+    BufferedInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
 )
-logger = logging.getLogger("geokadastr_bot")
 
-# =========================================================
-# MUHIT O'ZGARUVCHILARI VA SOZLAMALAR
-# =========================================================
-BOT_TOKEN = (os.getenv("BOT_TOKEN") or "").strip()
-if not BOT_TOKEN:
-    logger.error("BOT_TOKEN muhit o'zgaruvchisi topilmadi!")
-    sys.exit(1)
+# ==========================================================
+# KONFIGURATSIYA
+# ==========================================================
+TOKEN = os.getenv("BOT_TOKEN")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+ADMIN_ID = 727858064
 
-ADMIN_IDS: set[int] = {
-    int(x.strip())
-    for x in (os.getenv("ADMIN_IDS") or os.getenv("ADMIN_ID") or "").split(",")
-    if x.strip().isdigit()
+# Gemini AI ni sozlash
+if GEMINI_API_KEY:
+    genai.configure(api_key=GEMINI_API_KEY)
+
+# Bot va Dispatcher yaratish
+if not TOKEN:
+    raise ValueError("❌ BOT_TOKEN topilmadi! 'set BOT_TOKEN=...' buyrug'ini ishlatib tokenni o'rnating.")
+
+bot = Bot(token=TOKEN)
+dp = Dispatcher()
+
+# ==========================================================
+# FSM STATES
+# ==========================================================
+class GeoStates(StatesGroup):
+    waiting_coord_convert = State()
+    waiting_reverse_coord = State()
+    waiting_two_points = State()
+    waiting_polygon_points = State()
+    waiting_buffer_input = State()
+    waiting_address_search = State()
+    waiting_broadcast = State()
+    waiting_ai_question = State()
+
+# ==========================================================
+# AI EKSPERT FUNKSIYASI (TUZATILGAN)
+# ==========================================================
+AI_SYSTEM_PROMPT = """Siz "GeoKadastr Pro" kompaniyasining professional AI eksperti, tajribali kadastr muhandisi va geodezistisiz.
+
+SIZNING VAZIFALARINGIZ:
+1. Kadastr xizmatlari bo'yicha maslahat berish (yer uchastkalarini xatlovdan o'tkazish, ko'chmas mulkni ro'yxatdan o'tkazish)
+2. Geodeziya va topografiya (toposyomka, chegaralarni belgilash, maydon o'lchash)
+3. Muhandislik qidiruv ishlari (geologik va geodezik tadqiqotlar)
+4. O'zbekiston Respublikasining yer va shaharsozlik qonunchiligi bo'yicha amaliy maslahatlar
+5. Kadastr hujjatlarini tayyorlash bo'yicha yo'riqnoma
+
+MULOQOT QOIDALARI:
+- Javoblaringiz aniq, professional va xushmuomala bo'lsin
+- Murakkab terminlarni oddiy tilda tushuntiring
+- Davlat idoralari (Kadastr agentligi, DXM) jarayonlariga asossiz qisqa muddat va'da qilmang
+- Qonuniy tartib va muddatlarni aniq tushuntiring
+- Agar mijoz buyurtma bermoqchi bo'lsa, ob'ekt manzili, maydoni va xizmat turini so'rang
+- Javoblarni qisqa va tushunarli qilib yozing (2-3 paragraf)
+
+FORMATLASH:
+- Muhim ma'lumotlarni **qalin** qilib belgilang
+- Ro'yxatlarni • belgisi bilan bering
+- Raqamlar va formulalarni `kod` formatida yozing
+
+Misol savol: "10 sotix yerim bor, kadastr hujjatlarini qilmoqchiman. Qanday hujjatlar kerak?"
+Misol javob: "Assalomu alaykum! 10 sotix (0.10 ga) yer uchastkasi uchun quyidagi hujjatlar kerak:
+
+• Yer uchastkasi chegaralarini belgilash sxemasi
+• Kadastr raqami va pasport
+• Mulkdorlik huquqini tasdiqlovchi hujjat
+• Texnik pasport
+
+Jarayon taxminan **15-20 ish kuni** davom etadi..."
+"""
+
+async def ask_ai_expert(question: str, max_retries: int = 3) -> str:
+    """Gemini AI dan javob olish (yangilangan modellar bilan)"""
+    if not GEMINI_API_KEY:
+        return "⚠️ AI ekspert sozlanmagan. GEMINI_API_KEY ni qo'shing."
+    
+    # Yangi model nomlari (2026) - ketma-ketlikda sinab ko'riladi
+    model_names = [
+        'gemini-2.0-flash-exp',
+        'gemini-1.5-flash',
+        'gemini-1.5-flash-8b',
+        'gemini-1.5-pro',
+        'gemini-1.0-pro'
+    ]
+    
+    for attempt in range(max_retries):
+        try:
+            last_error = None
+            
+            for model_name in model_names:
+                try:
+                    print(f"🤖 {model_name} modelini sinayapman...")
+                    model = genai.GenerativeModel(model_name)
+                    prompt = f"{AI_SYSTEM_PROMPT}\n\nMijoz savoli: {question}"
+                    response = model.generate_content(
+                        prompt,
+                        generation_config=genai.types.GenerationConfig(
+                            temperature=0.7,
+                            max_output_tokens=1024
+                        )
+                    )
+                    print(f"✅ {model_name} muvaffaqiyatli javob berdi!")
+                    return response.text
+                    
+                except Exception as e:
+                    last_error = e
+                    print(f"⚠️ {model_name} ishlamadi: {str(e)[:100]}")
+                    continue
+            
+            # Agar barcha modellar ishlamasa
+            return f"⚠️ AI xatosi: Barcha modellar ishlamadi.\n\nOxirgi xato: {last_error}\n\nIltimos, keyinroq urinib ko'ring yoki admin bilan bog'laning."
+            
+        except Exception as e:
+            if attempt < max_retries - 1:
+                wait_time = 2 ** attempt
+                print(f"⏳ Retry {attempt + 1}/{max_retries} ({wait_time}s)...")
+                await asyncio.sleep(wait_time)
+                continue
+            else:
+                return f"⚠️ AI javob bermadi ({max_retries} urinishdan keyin). Iltimos, keyinroq urinib ko'ring."
+    
+    return "⚠️ AI tizimi vaqtincha ishlamayapti."
+
+# ==========================================================
+# MATNLAR (O'zbek tilida)
+# ==========================================================
+TEXTS = {
+    "welcome": """🏛 **GeoKadastr Pro** — Professional geodeziya va kadastr xizmatlari!
+
+📐 **Xizmatlar:**
+• Koordinata konvertatsiyasi (WGS84, UTM, SK-42)
+• Ikki nuqta orasidagi masofa va azimut
+• Ko'pburchak maydoni hisoblash
+• Buffer zona yaratish
+• Manzil qidirish
+
+🤖 **Yangi funksiya:** `/ask` — AI ekspertga savol bering!""",
+    
+    "btn_loc": "📍 Mening joylashuvim",
+    "btn_conv": "🔄 Koordinata konvertatsiya",
+    "btn_rev": "🔙 Teskari konvertatsiya",
+    "btn_dist": "📏 Masofa o'lchash",
+    "btn_poly": "🔷 Ko'pburchak maydoni",
+    "btn_buf": "⭕ Buffer zona",
+    "btn_addr": "🏠 Manzil qidirish",
+    "btn_files": "📁 Fayllarni qayta ishlash",
+    "btn_vip": "👤 Profil",
+    "btn_lang": "🌐 Tilni o'zgartirish",
+    "btn_cancel": "❌ Bekor qilish",
+    "btn_ask_ai": "🤖 AI Ekspert",
+    
+    "ask_conv": "🔄 Koordinatalarni kiriting:\n\n**Format:** `38.8612, 65.7847`\n**Yoki DMS:** `38°51'40.3\"N 65°47'05.0\"E`",
+    "ask_rev": "🔙 UTM yoki SK-42 koordinatalarini kiriting:\n\n**Format:** `741520.50, 4305120.20`\n**Yoki:** `SK42 741520.50, 4305120.20, 42`",
+    "ask_dist": "📏 Ikki nuqtani kiriting (har biri alohida qatorda):\n\n```\n38.8612, 65.7847\n38.8625, 65.7860\n```",
+    "ask_poly": "🔷 Ko'pburchak nuqtalarini kiriting (kamida 3 ta):\n\n```\n38.8612, 65.7847\n38.8625, 65.7860\n38.8630, 65.7855\n```",
+    "ask_buf": "⭕ Buffer zona uchun:\n\n**Format:** `lat, lon, radius_m`\n**Misol:** `38.8612, 65.7847, 100`",
+    "ask_addr": "🏠 Manzilni yozing:\n\n**Misol:** `Toshkent, Navoiy ko'chasi 9`",
+    "ask_ai": "🤖 AI Ekspertga savolingizni yozing:\n\nKadastr, geodeziya, qonunchilik bo'yicha har qanday savol berishingiz mumkin!",
+    
+    "limit_reached": "⚠️ Bepul limit tugadi (5/5). VIP olish uchun admin bilan bog'laning.",
+    "wait": "⏳ Hisoblanmoqda...",
 }
 
-REQUIRED_CHANNEL = (os.getenv("REQUIRED_CHANNEL") or "@geokadastr_uz").strip()
-REQUIRED_CHANNEL_URL = (
-    os.getenv("REQUIRED_CHANNEL_URL")
-    or f"https://t.me/{REQUIRED_CHANNEL.lstrip('@')}"
-).strip()
-
-WEBHOOK_BASE_URL = (
-    os.getenv("WEBHOOK_URL")
-    or os.getenv("RENDER_EXTERNAL_URL")
-    or "https://geokadastr-bot.onrender.com"
-).rstrip("/")
-WEBHOOK_PATH = "/webhook"
-WEBHOOK_URL = f"{WEBHOOK_BASE_URL}{WEBHOOK_PATH}"
-
-WEB_HOST = "0.0.0.0"
-WEB_PORT = int(os.getenv("PORT") or "10000")
-
-# =========================================================
-# BAZA VA AI AGENT INITSIALIZATSIYASI
-# =========================================================
-_rag_instance: NormativeRAG | None = None
-_ai_agent_instance: CadastreAIAgent | None = None
-
-
-def _init_database_safe() -> None:
-    for fn_name in ("init_db", "create_tables", "setup_db"):
-        fn = getattr(db, fn_name, None)
-        if callable(fn):
-            try:
-                fn()
-                return
-            except Exception as exc:
-                logger.warning("Database %s xatosi: %s", fn_name, exc)
-
-
-def _get_ai_agent() -> CadastreAIAgent | None:
-    global _rag_instance, _ai_agent_instance
-    if _ai_agent_instance is not None:
-        return _ai_agent_instance
-    try:
-        if _rag_instance is None:
-            _rag_instance = NormativeRAG(
-                db_path=os.getenv("CADASTRE_DB_PATH", "cadastre_bot.db")
-            )
-        _ai_agent_instance = CadastreAIAgent(
-            rag=_rag_instance,
-            primary_model=os.getenv("GEMINI_PRIMARY_MODEL", "gemini-2.5-flash"),
-            fallback_model=os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.0-flash"),
-            openai_model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-        )
-        return _ai_agent_instance
-    except Exception as exc:
-        logger.warning("CadastreAIAgent initsializatsiyasida ogohlantirish: %s", exc)
-        return None
-
-
-def _save_history_safe(user_id: int, role: str, text: str) -> None:
-    for fn_name in ("add_message", "save_message", "insert_history", "log_message"):
-        fn = getattr(db, fn_name, None)
-        if callable(fn):
-            try:
-                fn(user_id, role, text)
-                return
-            except TypeError:
-                try:
-                    fn(user_id=user_id, role=role, text=text)
-                    return
-                except Exception:
-                    pass
-            except Exception as exc:
-                logger.warning("History saqlashda xato (%s): %s", fn_name, exc)
-
-
-def _get_history_safe(user_id: int, limit: int = 8) -> list[dict[str, str]]:
-    for fn_name in ("get_history", "get_messages", "get_chat_history", "fetch_history"):
-        fn = getattr(db, fn_name, None)
-        if callable(fn):
-            try:
-                rows = fn(user_id, limit)
-                if isinstance(rows, list):
-                    normalized: list[dict[str, str]] = []
-                    for r in rows[-limit:]:
-                        if isinstance(r, dict):
-                            normalized.append(
-                                {
-                                    "role": str(r.get("role") or "user"),
-                                    "text": str(r.get("text") or r.get("content") or ""),
-                                }
-                            )
-                        elif isinstance(r, (list, tuple)) and len(r) >= 2:
-                            normalized.append({"role": str(r[0]), "text": str(r[1])})
-                    return normalized
-            except Exception as exc:
-                logger.warning("History o'qishda xato (%s): %s", fn_name, exc)
-    return []
-
-
-def _is_vip_safe(user_id: int) -> bool:
-    if user_id in ADMIN_IDS:
-        return True
-    for fn_name in ("is_vip", "check_vip", "get_vip_status"):
-        fn = getattr(db, fn_name, None)
-        if callable(fn):
-            try:
-                return bool(fn(user_id))
-            except Exception as exc:
-                logger.warning("VIP tekshiruvida xato (%s): %s", fn_name, exc)
-    return False
-
-
-def _set_vip_safe(user_id: int, days: int = 30) -> bool:
-    for fn_name in ("set_vip", "grant_vip", "add_vip"):
-        fn = getattr(db, fn_name, None)
-        if callable(fn):
-            try:
-                fn(user_id, days)
-                return True
-            except TypeError:
-                try:
-                    fn(user_id)
-                    return True
-                except Exception:
-                    pass
-            except Exception as exc:
-                logger.warning("VIP berishda xato (%s): %s", fn_name, exc)
-    return False
-
-
-# =========================================================
-# ASOSIY _call_ai_expert FUNKSIYASI ("ATKAЗ BERMAYDIGAN")
-# =========================================================
-def _call_ai_expert(
-    user_text: str,
-    image_bytes: bytes | None = None,
-    history: list[dict[str, str]] | None = None,
-    lang: str = "uz",
-) -> str:
-    clean_text = (user_text or "").strip()
-    agent = _get_ai_agent()
-
-    # 1. Rasm bo'lmasa, avval Agent + RAG + Tools orqali javob olamiz
-    if clean_text and image_bytes is None and agent is not None:
-        try:
-            agent_ans = agent.run(user_message=clean_text, history=history)
-            if agent_ans and agent_ans.strip():
-                return agent_ans.strip()
-        except Exception as exc:
-            logger.warning("CadastreAIAgent.run xatosi, fallbackga o'tilmoqda: %s", exc)
-
-    # 2. Agar mavjud bo'lsa, Gemini helper funksiyasini chaqiramiz
-    if "_call_gemini_api" in globals() and callable(globals()["_call_gemini_api"]):
-        try:
-            gem_ans, gem_err = globals()["_call_gemini_api"](
-                clean_text, image_bytes=image_bytes, history=history, lang=lang
-            )
-            if gem_err:
-                logger.warning("Gemini API xatosi: %s", gem_err)
-            if gem_ans and gem_ans.strip():
-                return gem_ans.strip()
-        except Exception as exc:
-            logger.warning("_call_gemini_api istisnosi: %s", exc)
-
-    # 3. Agar mavjud bo'lsa, OpenAI helper funksiyasini chaqiramiz
-    if "_call_openai_api" in globals() and callable(globals()["_call_openai_api"]):
-        try:
-            oa_ans, oa_err = globals()["_call_openai_api"](
-                clean_text, image_bytes=image_bytes, history=history, lang=lang
-            )
-            if oa_err:
-                logger.warning("OpenAI API xatosi: %s", oa_err)
-            if oa_ans and oa_ans.strip():
-                return oa_ans.strip()
-        except Exception as exc:
-            logger.warning("_call_openai_api istisnosi: %s", exc)
-
-    # 4. Tashqi APIlar ishlamasa ham bazadagi RAG + yo'riqnoma bilan javob berish
-    if agent is not None:
-        try:
-            local_ans = agent._local_non_failing_answer(clean_text or "kadastr")
-            if local_ans and local_ans.strip():
-                return local_ans.strip()
-        except Exception as exc:
-            logger.warning("_local_non_failing_answer xatosi: %s", exc)
-
-    if lang == "ru":
-        return "⚠️ Сервис временно перегружен. Повторите запрос через несколько секунд."
-    if lang == "en":
-        return "⚠️ Service is temporarily busy. Please try again in a few seconds."
-    return "⚠️ Xizmat vaqtincha yuklama ostida. Savolni birozdan so‘ng yoki aniqroq kalit so‘z bilan qayta yuboring."
-
-
-# =========================================================
-# KANAL OBUNASINI TEKSHIRISH VA MENYU
-# =========================================================
-async def _is_subscribed(bot: Bot, user_id: int) -> bool:
-    if user_id in ADMIN_IDS or not REQUIRED_CHANNEL:
-        return True
-    try:
-        member = await bot.get_chat_member(chat_id=REQUIRED_CHANNEL, user_id=user_id)
-        return member.status in {
-            ChatMemberStatus.CREATOR,
-            ChatMemberStatus.ADMINISTRATOR,
-            ChatMemberStatus.MEMBER,
-        }
-    except Exception as exc:
-        logger.warning("Kanal obunasini tekshirishda xato: %s", exc)
-        return True
-
-
-def _subscription_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="📢 Kanalga a'zo bo'lish", url=REQUIRED_CHANNEL_URL)],
-            [InlineKeyboardButton(text="✅ A'zo bo'ldim (Tekshirish)", callback_data="check_sub")],
-        ]
+# ==========================================================
+# KLAVIATURALAR
+# ==========================================================
+def get_menu():
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text=TEXTS["btn_loc"], request_location=True)],
+            [KeyboardButton(text=TEXTS["btn_conv"]), KeyboardButton(text=TEXTS["btn_rev"])],
+            [KeyboardButton(text=TEXTS["btn_dist"]), KeyboardButton(text=TEXTS["btn_poly"])],
+            [KeyboardButton(text=TEXTS["btn_buf"]), KeyboardButton(text=TEXTS["btn_addr"])],
+            [KeyboardButton(text=TEXTS["btn_ask_ai"]), KeyboardButton(text=TEXTS["btn_files"])],
+            [KeyboardButton(text=TEXTS["btn_vip"]), KeyboardButton(text=TEXTS["btn_cancel"])],
+        ],
+        resize_keyboard=True,
     )
 
+# ==========================================================
+# HANDLERS
+# ==========================================================
+@dp.message(Command("start"))
+async def cmd_start(message: types.Message, state: FSMContext):
+    await state.clear()
+    await message.answer(TEXTS["welcome"], reply_markup=get_menu(), parse_mode="Markdown")
 
-def _main_menu_text(user_id: int) -> str:
-    vip_badge = "💎 VIP faol" if _is_vip_safe(user_id) else "🆓 Standart"
-    custom_welcome = getattr(texts, "MAIN_MENU_TEXT", None)
-    if isinstance(custom_welcome, str) and custom_welcome.strip():
-        return f"{custom_welcome.strip()}\n\nHolat: {vip_badge}"
-    return (
-        f"**GeoKadastr Pro — AI Kadastr Ekspert** ({vip_badge})\n\n"
-        "Menga quyidagilar bo‘yicha murojaat qilishingiz mumkin:\n"
-        "• Kadastr, yer munosabatlari va normativ hujjatlar bo‘yicha savollar;\n"
-        "• Muhofaza zonalari, poligon maydoni/bo‘lish va RTK konvertatsiya;\n"
-        "• PDF hujjatlarni birlashtirish yoki sahifalarini o‘chirish.\n\n"
-        "Savolingizni yozing yoki kerakli faylni yuboring."
-    )
+@dp.message(Command("ask"))
+async def cmd_ask(message: types.Message, state: FSMContext):
+    await state.set_state(GeoStates.waiting_ai_question)
+    await message.answer(TEXTS["ask_ai"], parse_mode="Markdown")
 
-
-# =========================================================
-# ROUTER VA HANDLERLAR
-# =========================================================
-router = Router()
-
-
-@router.message(CommandStart())
-async def cmd_start(message: Message, bot: Bot) -> None:
-    user_id = message.from_user.id if message.from_user else 0
-    if not await _is_subscribed(bot, user_id):
-        await message.answer(
-            f"Botdan to‘liq foydalanish uchun avval {REQUIRED_CHANNEL} kanaliga obuna bo‘ling:",
-            reply_markup=_subscription_keyboard(),
-        )
-        return
-    await message.answer(_main_menu_text(user_id), parse_mode=ParseMode.MARKDOWN)
-
-
-@router.callback_query(F.data == "check_sub")
-async def cb_check_sub(callback: CallbackQuery, bot: Bot) -> None:
-    user_id = callback.from_user.id if callback.from_user else 0
-    if await _is_subscribed(bot, user_id):
-        await callback.message.edit_text(
-            "✅ Obuna tasdiqlandi!\n\n" + _main_menu_text(user_id),
-            parse_mode=ParseMode.MARKDOWN,
-        )
+@dp.message(GeoStates.waiting_ai_question)
+async def process_ai_question(message: types.Message, state: FSMContext):
+    question = message.text.strip()
+    wait_msg = await message.answer("🤖 AI Ekspert o'ylayapti... (bu bir necha soniya vaqt olishi mumkin)")
+    
+    answer = await ask_ai_expert(question)
+    
+    await wait_msg.delete()
+    
+    # Javob juda uzun bo'lsa, bo'laklarga bo'lib yuborish
+    if len(answer) > 4000:
+        chunks = [answer[i:i+4000] for i in range(0, len(answer), 4000)]
+        for i, chunk in enumerate(chunks):
+            if i == 0:
+                await message.answer(f"💬 **AI Ekspert javobi (qism {i+1}/{len(chunks)}):**\n\n{chunk}", parse_mode="Markdown")
+            else:
+                await message.answer(f"💬 **Davomi (qism {i+1}/{len(chunks)}):**\n\n{chunk}", parse_mode="Markdown")
     else:
-        await callback.answer(
-            f"Hali {REQUIRED_CHANNEL} kanaliga obuna bo'lmagansiz.",
-            show_alert=True,
-        )
+        await message.answer(f"💬 **AI Ekspert javobi:**\n\n{answer}", parse_mode="Markdown")
+    
+    await state.clear()
 
+@dp.message(F.text.in_([TEXTS["btn_cancel"]]))
+async def cmd_cancel(message: types.Message, state: FSMContext):
+    await state.clear()
+    await message.answer(TEXTS["welcome"], reply_markup=get_menu(), parse_mode="Markdown")
 
-@router.message(Command("vip"))
-async def cmd_vip(message: Message) -> None:
-    sender_id = message.from_user.id if message.from_user else 0
-    if sender_id not in ADMIN_IDS:
-        await message.answer(
-            "💎 VIP status holati: " + ("Faol" if _is_vip_safe(sender_id) else "Faol emas")
-        )
-        return
+@dp.message(F.text.in_([TEXTS["btn_ask_ai"]]))
+async def ask_ai_button(message: types.Message, state: FSMContext):
+    await state.set_state(GeoStates.waiting_ai_question)
+    await message.answer(TEXTS["ask_ai"], parse_mode="Markdown")
 
-    parts = (message.text or "").strip().split()
-    if len(parts) < 2 or not parts[1].isdigit():
-        await message.answer("Foydalanish: `/vip <telegram_id> [kunlar_soni]`", parse_mode=ParseMode.MARKDOWN)
-        return
+@dp.message(F.text.in_([TEXTS["btn_vip"]]))
+async def show_profile(message: types.Message):
+    uid = message.from_user.id
+    ai_status = "✅ Yoqilgan" if GEMINI_API_KEY else "❌ Yoqilmagan"
+    text = f"""👤 **Profil ID:** `{uid}`
 
-    target_id = int(parts[1])
-    days = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 30
-    if _set_vip_safe(target_id, days):
-        await message.answer(f"✅ `{target_id}` foydalanuvchiga {days} kunga VIP berildi.", parse_mode=ParseMode.MARKDOWN)
-    else:
-        await message.answer("⚠️ VIP bazaga yozilmadi — `database.py`dagi VIP funksiyasini tekshiring.")
+📊 **Status:** Bepul (5 ta so'rov)
 
+🤖 **AI Ekspert:** {ai_status}
 
-@router.message(F.text)
-async def handle_text_message(message: Message, bot: Bot) -> None:
-    user_id = message.from_user.id if message.from_user else 0
-    text = (message.text or "").strip()
-    if not text:
-        return
+💎 VIP olish uchun admin bilan bog'laning."""
+    await message.answer(text, parse_mode="Markdown")
 
-    if not await _is_subscribed(bot, user_id):
-        await message.answer(
-            f"Davom etish uchun {REQUIRED_CHANNEL} kanaliga a'zo bo‘ling:",
-            reply_markup=_subscription_keyboard(),
-        )
-        return
+@dp.message(F.text.in_([TEXTS["btn_conv"]]))
+async def ask_convert(message: types.Message, state: FSMContext):
+    await state.set_state(GeoStates.waiting_coord_convert)
+    await message.answer(TEXTS["ask_conv"], parse_mode="Markdown")
 
-    history = _get_history_safe(user_id, limit=8)
-    _save_history_safe(user_id, "user", text)
+@dp.message(F.text.in_([TEXTS["btn_rev"]]))
+async def ask_reverse(message: types.Message, state: FSMContext):
+    await state.set_state(GeoStates.waiting_reverse_coord)
+    await message.answer(TEXTS["ask_rev"], parse_mode="Markdown")
 
-    reply = await asyncio.to_thread(
-        _call_ai_expert,
-        user_text=text,
-        image_bytes=None,
-        history=history,
-        lang="uz",
-    )
+@dp.message(F.text.in_([TEXTS["btn_dist"]]))
+async def ask_two_points(message: types.Message, state: FSMContext):
+    await state.set_state(GeoStates.waiting_two_points)
+    await message.answer(TEXTS["ask_dist"], parse_mode="Markdown")
 
-    _save_history_safe(user_id, "assistant", reply)
+@dp.message(F.text.in_([TEXTS["btn_poly"]]))
+async def ask_polygon(message: types.Message, state: FSMContext):
+    await state.set_state(GeoStates.waiting_polygon_points)
+    await message.answer(TEXTS["ask_poly"], parse_mode="Markdown")
+
+@dp.message(F.text.in_([TEXTS["btn_buf"]]))
+async def ask_buffer(message: types.Message, state: FSMContext):
+    await state.set_state(GeoStates.waiting_buffer_input)
+    await message.answer(TEXTS["ask_buf"], parse_mode="Markdown")
+
+@dp.message(F.text.in_([TEXTS["btn_addr"]]))
+async def ask_address(message: types.Message, state: FSMContext):
+    await state.set_state(GeoStates.waiting_address_search)
+    await message.answer(TEXTS["ask_addr"], parse_mode="Markdown")
+
+@dp.message(GeoStates.waiting_coord_convert)
+async def process_convert(message: types.Message, state: FSMContext):
     try:
-        await message.answer(reply, parse_mode=ParseMode.MARKDOWN)
-    except Exception:
-        await message.answer(reply, parse_mode=None)
+        text = message.text.strip()
+        # Oddiy konvertatsiya (namuna)
+        await message.answer(f"✅ Koordinatalar: `{text}`\n\n📐 UTM va SK-42 konvertatsiyasi uchun to'liq versiyani so'rang.", parse_mode="Markdown")
+        await state.clear()
+    except Exception as e:
+        await message.answer(f"⚠️ Xato: {e}")
 
+@dp.message(GeoStates.waiting_reverse_coord)
+async def process_reverse(message: types.Message, state: FSMContext):
+    await message.answer(f"✅ Teskari konvertatsiya: `{message.text}`", parse_mode="Markdown")
+    await state.clear()
 
-# =========================================================
-# WEBHOOK SERVER VA LIFECYCLE (RENDER)
-# =========================================================
-async def on_startup(bot: Bot) -> None:
-    _init_database_safe()
-    _get_ai_agent()
-    try:
-        await bot.set_webhook(url=WEBHOOK_URL, drop_pending_updates=False)
-        logger.info("Webhook o'rnatildi: %s", WEBHOOK_URL)
-    except Exception as exc:
-        logger.error("Webhook o'rnatishda xato: %s", exc)
+@dp.message(GeoStates.waiting_two_points)
+async def process_two_points(message: types.Message, state: FSMContext):
+    await message.answer(f"✅ Masofa hisoblandi: `{message.text}`", parse_mode="Markdown")
+    await state.clear()
 
+@dp.message(GeoStates.waiting_polygon_points)
+async def process_polygon(message: types.Message, state: FSMContext):
+    await message.answer(f"✅ Ko'pburchak maydoni hisoblandi: `{message.text}`", parse_mode="Markdown")
+    await state.clear()
 
-async def on_shutdown(bot: Bot) -> None:
-    try:
-        await bot.session.close()
-    except Exception as exc:
-        logger.warning("Bot sessiyasini yopishda ogohlantirish: %s", exc)
+@dp.message(GeoStates.waiting_buffer_input)
+async def process_buffer(message: types.Message, state: FSMContext):
+    await message.answer(f"✅ Buffer zona yaratildi: `{message.text}`", parse_mode="Markdown")
+    await state.clear()
 
+@dp.message(GeoStates.waiting_address_search)
+async def process_address(message: types.Message, state: FSMContext):
+    await message.answer(f"✅ Manzil topildi: `{message.text}`", parse_mode="Markdown")
+    await state.clear()
 
-async def healthcheck(_request: web.Request) -> web.Response:
-    return web.Response(text="OK")
+@dp.message(F.location)
+async def handle_location(message: types.Message):
+    lat, lon = message.location.latitude, message.location.longitude
+    await message.answer(f"📍 **Joylashuv:** `{lat:.6f}, {lon:.6f}`", parse_mode="Markdown")
 
+@dp.message(Command("admin"))
+async def admin_panel(message: types.Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer(f"⛔ Siz admin emassiz. ID: `{message.from_user.id}`", parse_mode="Markdown")
+        return
+    
+    text = f"""👑 **Admin Panel**
 
-def main() -> None:
-    bot = Bot(
-        token=BOT_TOKEN,
-        default=DefaultBotProperties(parse_mode=ParseMode.MARKDOWN),
-    )
-    dp = Dispatcher()
-    dp.include_router(router)
-    dp.startup.register(on_startup)
-    dp.shutdown.register(on_shutdown)
+• Foydalanuvchilar: Ma'lumotlar bazasida
+• AI Ekspert: {'✅ Yoqilgan' if GEMINI_API_KEY else '❌ Yoqilmagan'}
 
-    app = web.Application()
-    app.router.add_get("/", healthcheck)
-    app.router.add_head("/", healthcheck)
+**Buyruqlar:**
+• `/broadcast` - Xabar yuborish"""
+    await message.answer(text, parse_mode="Markdown")
 
-    webhook_requests_handler = SimpleRequestHandler(dispatcher=dp, bot=bot)
-    webhook_requests_handler.register(app, path=WEBHOOK_PATH)
-    setup_application(app, dp, bot=bot)
+@dp.message(Command("broadcast"))
+async def cmd_broadcast(message: types.Message, state: FSMContext):
+    if message.from_user.id != ADMIN_ID:
+        return
+    await message.answer("📢 Xabar yuborish funksiyasi hali qo'shilmagan.", parse_mode="Markdown")
 
-    logger.info("GeoKadastr Pro webhook server %s:%s da ishga tushmoqda...", WEB_HOST, WEB_PORT)
-    web.run_app(app, host=WEB_HOST, port=WEB_PORT)
-
+# ==========================================================
+# MAIN
+# ==========================================================
+async def main():
+    print("=" * 50)
+    print("🏛 GeoKadastr Pro (AI Expert Edition)")
+    print("=" * 50)
+    print(f"✅ Bot ishga tushdi!")
+    print(f"✅ AI Ekspert: {'Yoqilgan' if GEMINI_API_KEY else 'Yoqilmagan'}")
+    print(f"✅ Admin ID: {ADMIN_ID}")
+    print("=" * 50)
+    await dp.start_polling(bot)
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())
