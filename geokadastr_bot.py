@@ -76,7 +76,7 @@ logging.basicConfig(
 logger = logging.getLogger("geokadastr_pro.bot")
 
 if not BOT_TOKEN:
-    raise RuntimeError("BOT_TOKEN topilmadi! .env yoki muhit o'zgaruvchisini kiriting.")
+    raise RuntimeError("BOT_TOKEN topilmadi! .env yoki Render Environment Variables ichida BOT_TOKEN kiriting.")
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -899,8 +899,25 @@ async def process_broadcast(message: types.Message, state: FSMContext):
 
 
 # ==========================================================
-# SERVER HEALTHCHECK VA ISHGA TUSHIRISH
+# XAVFSIZ STARTUP, HEALTHCHECK VA ISHGA TUSHIRISH
 # ==========================================================
+async def on_startup() -> None:
+    """Webhook xatosi sabab jarayon yiqilmasligi uchun xavfsiz sozlash."""
+    webhook_url = (os.getenv("WEBHOOK_URL") or "").strip()
+    if webhook_url.startswith("https://"):
+        try:
+            await bot.set_webhook(url=webhook_url)
+            logger.info("Webhook o'rnatildi: %s", webhook_url)
+        except Exception as exc:
+            logger.exception("set_webhook xatosi (polling davom etadi): %s", exc)
+    else:
+        try:
+            await bot.delete_webhook(drop_pending_updates=False)
+            logger.info("Webhook o'chirildi, polling rejimi faol.")
+        except Exception as exc:
+            logger.warning("delete_webhook ogohlantirishi: %s", exc)
+
+
 async def start_web_healthcheck() -> Optional[web.AppRunner]:
     port_raw = os.getenv("PORT", "").strip()
     if not port_raw.isdigit():
@@ -920,6 +937,7 @@ async def main():
     os.makedirs(TEMP_DIR, exist_ok=True)
     init_db()
     init_materials_tables(DB_PATH)
+    await on_startup()
     runner = await start_web_healthcheck()
     try:
         logger.info("GeoKadastr Pro polling ishga tushmoqda...")
