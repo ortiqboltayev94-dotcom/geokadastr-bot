@@ -458,5 +458,3 @@ def lookup_region_and_landuse(lat: float, lon: float) -> Dict[str, Optional[str]
         "landuse": landuse_type,
     }
 ```[cite: 2]
-
-Ushbu kodni `C:\Users\User\Desktop\gis_bot\geo_utils.py` fayliga saqlab, tekshirib ko‘ring.
