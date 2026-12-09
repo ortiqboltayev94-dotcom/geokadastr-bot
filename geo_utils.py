@@ -1,203 +1,462 @@
-import json
+import os
+import re
 import math
-from pathlib import Path
-from typing import Any
-from urllib.parse import quote
-from urllib.request import Request, urlopen
-
-BASE_DIR = Path(__file__).resolve().parent
-USER_AGENT = "GeoKadastrProBot/1.0 (Ortiq Boltayev · GIS_OLAMI)"
-
-_BOUNDARIES_CACHE: list[dict[str, Any]] | None = None
-
-
-def _resolve_boundaries_file() -> Path | None:
-    candidates = [
-        BASE_DIR / "data" / "uz_admin_boundaries.geojson",
-        Path("data/uz_admin_boundaries.geojson"),
-        BASE_DIR / "uz_admin_boundaries.geojson",
-    ]
-    for path in candidates:
-        if path.exists():
-            return path
-    return None
+import zipfile
+import threading
+import requests
+import ezdxf
+import pandas as pd
+import geopandas as gpd
+from io import BytesIO
+from typing import Any, Dict, Optional
+from PIL import Image, ImageDraw
+from pyproj import Transformer
+from geographiclib.geodesic import Geodesic
+from shapely.geometry import Polygon, Point
+from geopy.geocoders import Nominatim
+from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 
 
-def load_admin_boundaries(force_reload: bool = False) -> list[dict[str, Any]]:
-    global _BOUNDARIES_CACHE
-    if _BOUNDARIES_CACHE is not None and not force_reload:
-        return _BOUNDARIES_CACHE
-
-    path = _resolve_boundaries_file()
-    if not path:
-        _BOUNDARIES_CACHE = []
-        return _BOUNDARIES_CACHE
-
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        feats = raw.get("features") if isinstance(raw, dict) else []
-        _BOUNDARIES_CACHE = feats if isinstance(feats, list) else []
-    except Exception:
-        _BOUNDARIES_CACHE = []
-    return _BOUNDARIES_CACHE
-
-
-def _point_in_ring(lon: float, lat: float, ring: list[Any]) -> bool:
-    inside = False
-    n = len(ring)
-    if n < 3:
-        return False
-    for i in range(n):
-        x1, y1 = float(ring[i][0]), float(ring[i][1])
-        x2, y2 = float(ring[(i + 1) % n][0]), float(ring[(i + 1) % n][1])
-        if (y1 > lat) != (y2 > lat):
-            x_inter = x1 + (lat - y1) * (x2 - x1) / ((y2 - y1) or 1e-12)
-            if lon < x_inter:
-                inside = not inside
-    return inside
-
-
-def _point_in_polygon(lon: float, lat: float, poly_coords: list[Any]) -> bool:
-    if not poly_coords:
-        return False
-    if not _point_in_ring(lon, lat, poly_coords[0]):
-        return False
-    for hole in poly_coords[1:]:
-        if _point_in_ring(lon, lat, hole):
-            return False
-    return True
-
-
-def find_admin_region(lat: float, lon: float) -> str:
-    """Berilgan (lat, lon) nuqtasi qaysi ma'muriy hudud poligoniga tushishini aniqlaydi."""
-    for feat in load_admin_boundaries():
-        geom = feat.get("geometry") or {}
-        gtype = geom.get("type")
-        coords = geom.get("coordinates") or []
-        props = feat.get("properties") or {}
-        label = (
-            props.get("name:uz")
-            or props.get("name_uz")
-            or props.get("ADM1_EN")
-            or props.get("shapeName")
-            or props.get("name")
-        )
-        matched = False
-        if gtype == "Polygon":
-            matched = _point_in_polygon(lon, lat, coords)
-        elif gtype == "MultiPolygon":
-            matched = any(_point_in_polygon(lon, lat, p) for p in coords)
-        if matched and label:
-            return str(label)
-
-    if 38.0 <= lat <= 40.2 and 65.0 <= lon <= 68.0:
-        return "Qashqadaryo viloyati"
-    if 40.8 <= lat <= 41.6 and 68.8 <= lon <= 70.2:
-        return "Toshkent viloyati / Toshkent shahri"
-    return f"{lat:.5f}, {lon:.5f}"
-
-
-def haversine_distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    """Ikki koordinata nuqtasi orasidagi masofani metrda hisoblaydi."""
-    earth_r = 6371000.0
-    phi1 = math.radians(lat1)
-    phi2 = math.radians(lat2)
-    d_phi = math.radians(lat2 - lat1)
-    d_lambda = math.radians(lon2 - lon1)
-
-    a = (
-        math.sin(d_phi / 2.0) ** 2
-        + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2.0) ** 2
-    )
-    c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
-    return earth_r * c
-
-
-def calculate_bearing_deg(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    """1-nuqtadan 2-nuqtaga yo'nalish azimutini (0..360 gradus) hisoblaydi."""
-    phi1 = math.radians(lat1)
-    phi2 = math.radians(lat2)
-    d_lambda = math.radians(lon2 - lon1)
-
-    y = math.sin(d_lambda) * math.cos(phi2)
-    x = (
-        math.cos(phi1) * math.sin(phi2)
-        - math.sin(phi1) * math.cos(phi2) * math.cos(d_lambda)
-    )
-    bearing = math.degrees(math.atan2(y, x))
-    return (bearing + 360.0) % 360.0
-
-
-def parse_coordinates(text: str) -> list[tuple[float, float]]:
-    """Matndan (lat, lon) koordinatalar juftligini ajratib oladi."""
-    import re
-
-    nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", text or "")]
-    coords: list[tuple[float, float]] = []
-    for i in range(0, len(nums) - 1, 2):
-        lat, lon = nums[i], nums[i + 1]
-        if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
-            coords.append((lat, lon))
-    return coords
-
-
-def _nominatim_search(query: str, country_bias: bool = True) -> dict[str, Any] | None:
-    suffix = "&countrycodes=uz" if country_bias else ""
-    url = (
-        f"https://nominatim.openstreetmap.org/search"
-        f"?q={quote(query)}&format=json&limit=1&addressdetails=1{suffix}"
-    )
-    req = Request(
-        url,
-        headers={
-            "User-Agent": USER_AGENT,
-            "Accept-Language": "uz,ru,en",
-        },
-    )
-    try:
-        with urlopen(req, timeout=15) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-        if not isinstance(payload, list) or not payload:
-            return None
-        top = payload[0]
-        lat = float(top["lat"])
-        lon = float(top["lon"])
+def get_zones_by_lon(lon: float) -> dict:
+    """Uzunlik (Longitude) bo'yicha UTM va SK-42 zonalarini aniqlaydi."""
+    if lon < 66.0:
         return {
-            "lat": lat,
-            "lon": lon,
-            "display_name": top.get("display_name") or query,
-            "region": find_admin_region(lat, lon),
+            "utm_epsg": "EPSG:32641",
+            "utm_name": "UTM Zone 41N",
+            "sk42_epsg": "EPSG:28411",
+            "sk42_name": "SK-42 (11-zona)"
         }
+    else:
+        return {
+            "utm_epsg": "EPSG:32642",
+            "utm_name": "UTM Zone 42N",
+            "sk42_epsg": "EPSG:28412",
+            "sk42_name": "SK-42 (12-zona)"
+        }
+
+
+def convert_wgs_to_all(lat: float, lon: float) -> dict:
+    zones = get_zones_by_lon(lon)
+    t_utm = Transformer.from_crs("EPSG:4326", zones["utm_epsg"], always_xy=True)
+    utm_x, utm_y = t_utm.transform(lon, lat)
+
+    t_sk42 = Transformer.from_crs("EPSG:4326", zones["sk42_epsg"], always_xy=True)
+    sk_y_east, sk_x_north = t_sk42.transform(lon, lat)
+
+    return {
+        "lat": lat, "lon": lon,
+        "utm_name": zones["utm_name"], "utm_x": utm_x, "utm_y": utm_y,
+        "sk42_name": zones["sk42_name"], "sk42_x": sk_x_north, "sk42_y": sk_y_east
+    }
+
+
+def convert_metric_to_wgs(x: float, y: float, system: str = "utm", zone: int = 42) -> tuple[float, float]:
+    if system.lower() == "utm":
+        transformer = Transformer.from_crs(f"EPSG:326{zone}", "EPSG:4326", always_xy=True)
+        lon, lat = transformer.transform(x, y)
+    else:
+        transformer = Transformer.from_crs(f"EPSG:284{zone - 30}", "EPSG:4326", always_xy=True)
+        lon, lat = transformer.transform(y, x)
+    return lat, lon
+
+
+def dd_to_dms(deg: float, is_lat: bool = True) -> str:
+    direction = ('N' if deg >= 0 else 'S') if is_lat else ('E' if deg >= 0 else 'W')
+    deg = abs(deg)
+    d = int(deg)
+    m_float = (deg - d) * 60
+    m = int(m_float)
+    s = (m_float - m) * 60
+    return f"{d}°{m:02d}'{s:05.2f}\"{direction}"
+
+
+def parse_dms_or_dd(text: str) -> tuple[float, float]:
+    clean = text.strip()
+    if "°" not in clean and "'" not in clean:
+        parts = [p.strip() for p in re.split(r'[,\s;]+', clean) if p.strip()]
+        if len(parts) == 2:
+            return float(parts[0]), float(parts[1])
+
+    pattern = r'(\d+)[°\s]+(\d+)[\'\s]+([\d.]+)[\"”\s]*([NSEWnsew]?)'
+    matches = re.findall(pattern, clean)
+    if len(matches) == 2:
+        coords = []
+        for d, m, s, hemi in matches:
+            val = float(d) + float(m) / 60.0 + float(s) / 3600.0
+            if hemi.upper() in ('S', 'W'):
+                val = -val
+            coords.append(val)
+        return coords[0], coords[1]
+    raise ValueError("Koordinata formati noto'g'ri.")
+
+
+def calc_distance_azimuth(lat1: float, lon1: float, lat2: float, lon2: float) -> dict:
+    geod = Geodesic.WGS84
+    g = geod.Inverse(lat1, lon1, lat2, lon2)
+    az1 = g['azi1'] if g['azi1'] >= 0 else g['azi1'] + 360
+    az2 = g['azi2'] if g['azi2'] >= 0 else g['azi2'] + 360
+    return {
+        "distance_m": g['s12'],
+        "distance_km": g['s12'] / 1000.0,
+        "forward_azimuth": az1,
+        "back_azimuth": az2
+    }
+
+
+def build_polygon_and_dxf(points_latlon: list[tuple[float, float]], file_path: str) -> dict:
+    lonlat_pts = [(lon, lat) for lat, lon in points_latlon]
+    poly = Polygon(lonlat_pts)
+    if not poly.is_valid:
+        poly = poly.buffer(0)
+
+    center_lon = poly.centroid.x
+    zones = get_zones_by_lon(center_lon)
+
+    gdf = gpd.GeoDataFrame(index=[0], crs="EPSG:4326", geometry=[poly])
+    gdf_utm = gdf.to_crs(zones["utm_epsg"])
+
+    area_sqm = gdf_utm.geometry.area.sum()
+    perimeter_m = gdf_utm.geometry.length.sum()
+
+    doc = ezdxf.new('R2010')
+    msp = doc.modelspace()
+    utm_coords = list(gdf_utm.geometry.iloc[0].exterior.coords)
+    msp.add_lwpolyline(utm_coords, close=True, dxfattribs={'color': 1})
+
+    for idx, (x, y) in enumerate(utm_coords[:-1], start=1):
+        msp.add_circle((x, y), radius=0.5, dxfattribs={'color': 3})
+        msp.add_text(f"N{idx}", dxfattribs={'height': 1.2, 'color': 2}).set_placement((x + 0.7, y + 0.7))
+
+    doc.saveas(file_path)
+
+    return {
+        "area_sqm": area_sqm,
+        "area_sotix": area_sqm / 100.0,
+        "area_ha": area_sqm / 10000.0,
+        "perimeter_m": perimeter_m,
+        "utm_name": zones["utm_name"],
+        "points_count": len(points_latlon),
+        "gdf": gdf
+    }
+
+
+def process_excel_batch(input_path: str, output_path: str) -> int:
+    df = pd.read_excel(input_path)
+    cols_lower = {c.lower().strip(): c for c in df.columns}
+    lat_col = next((cols_lower[k] for k in ['lat', 'latitude', 'kenglik', 'y'] if k in cols_lower), df.columns[0])
+    lon_col = next((cols_lower[k] for k in ['lon', 'lng', 'longitude', 'uzunlik', 'x'] if k in cols_lower), df.columns[1])
+
+    utm_x_list, utm_y_list, sk_x_list, sk_y_list, zone_list = [], [], [], [], []
+    for _, row in df.iterrows():
+        res = convert_wgs_to_all(float(row[lat_col]), float(row[lon_col]))
+        utm_x_list.append(round(res['utm_x'], 3))
+        utm_y_list.append(round(res['utm_y'], 3))
+        sk_x_list.append(round(res['sk42_x'], 3))
+        sk_y_list.append(round(res['sk42_y'], 3))
+        zone_list.append(res['utm_name'])
+
+    df['Proyeksiya'] = zone_list
+    df['UTM_X_Easting'] = utm_x_list
+    df['UTM_Y_Northing'] = utm_y_list
+    df['SK42_X_Shimol'] = sk_x_list
+    df['SK42_Y_Sharq'] = sk_y_list
+    df.to_excel(output_path, index=False)
+    return len(df)
+
+
+def generate_word_vedomost(gdf: gpd.GeoDataFrame, docx_path: str):
+    if gdf.crs is None:
+        gdf.set_crs("EPSG:4326", inplace=True)
+    else:
+        gdf = gdf.to_crs("EPSG:4326")
+
+    poly = gdf.geometry.iloc[0]
+    if poly.geom_type == 'MultiPolygon':
+        poly = list(poly.geoms)[0]
+
+    zones = get_zones_by_lon(poly.centroid.x)
+    gdf_utm = gdf.to_crs(zones["utm_epsg"])
+    gdf_sk42 = gdf.to_crs(zones["sk42_epsg"])
+
+    area_sqm = gdf_utm.geometry.area.sum()
+    perimeter_m = gdf_utm.geometry.length.sum()
+
+    wgs_coords = list(poly.exterior.coords)[:-1]
+    utm_coords = list(gdf_utm.geometry.iloc[0].exterior.coords)[:-1]
+    sk_coords = list(gdf_sk42.geometry.iloc[0].exterior.coords)[:-1]
+
+    doc = Document()
+    title = doc.add_heading("YER UCHASTKASI BURCHAK NUQTALARI KATALOGI (VEDOMOST)", level=1)
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    p_info = doc.add_paragraph()
+    p_info.add_run("Koordinata tizimi: ").bold = True
+    p_info.add_run(f"{zones['utm_name']} / {zones['sk42_name']}\n")
+    p_info.add_run("Umumiy maydon: ").bold = True
+    p_info.add_run(f"{area_sqm:,.2f} m² ({area_sqm/100:,.2f} sotix | {area_sqm/10000:,.4f} ga)\n")
+    p_info.add_run("Perimetri: ").bold = True
+    p_info.add_run(f"{perimeter_m:,.2f} m")
+
+    table = doc.add_table(rows=1, cols=7)
+    table.style = 'Table Grid'
+    headers = ["№", "WGS84 Lat", "WGS84 Lon", "UTM X (m)", "UTM Y (m)", "SK-42 X (m)", "Tomon (m)"]
+    for i, h in enumerate(headers):
+        cell = table.rows[0].cells[i]
+        cell.text = h
+        cell.paragraphs[0].runs[0].bold = True
+
+    n = len(wgs_coords)
+    for i in range(n):
+        lon, lat = wgs_coords[i]
+        ux, uy = utm_coords[i]
+        sky, skx = sk_coords[i]
+        next_lon, next_lat = wgs_coords[(i + 1) % n]
+        dist = calc_distance_azimuth(lat, lon, next_lat, next_lon)['distance_m']
+
+        row_cells = table.add_row().cells
+        row_cells[0].text = f"N{i+1}"
+        row_cells[1].text = f"{lat:.6f}"
+        row_cells[2].text = f"{lon:.6f}"
+        row_cells[3].text = f"{ux:.2f}"
+        row_cells[4].text = f"{uy:.2f}"
+        row_cells[5].text = f"{skx:.2f}"
+        row_cells[6].text = f"{dist:.2f}"
+
+    doc.add_paragraph("\nHujjat GeoKadastr Pro (@kadastr_geo_bot) tizimida avtomatik shakllantirildi.")
+    doc.save(docx_path)
+
+
+def read_any_spatial_file(file_path: str, temp_dir: str) -> gpd.GeoDataFrame:
+    lower = file_path.lower()
+    if lower.endswith('.zip'):
+        with zipfile.ZipFile(file_path, 'r') as z:
+            z.extractall(temp_dir)
+        for root, _, files in os.walk(temp_dir):
+            for f in files:
+                if f.lower().endswith('.shp'):
+                    return gpd.read_file(os.path.join(root, f))
+        raise ValueError("ZIP arxiv ichidan .shp fayl topilmadi.")
+    elif lower.endswith('.kml'):
+        return gpd.read_file(file_path, driver='KML')
+    elif lower.endswith('.gpx'):
+        return gpd.read_file(file_path, layer='tracks')
+    else:
+        return gpd.read_file(file_path)
+
+
+def create_buffer_zone(lat: float, lon: float, radius_m: float, geojson_path: str, dxf_path: str) -> dict:
+    """Nuqta atrofida aniq metrli bufer (muhofaza) zonasi yaratadi."""
+    zones = get_zones_by_lon(lon)
+    gdf_pt = gpd.GeoDataFrame(index=[0], crs="EPSG:4326", geometry=[Point(lon, lat)])
+    gdf_utm = gdf_pt.to_crs(zones["utm_epsg"])
+    gdf_utm['geometry'] = gdf_utm.geometry.buffer(radius_m, resolution=64)
+
+    area_sqm = gdf_utm.geometry.area.sum()
+    gdf_wgs = gdf_utm.to_crs("EPSG:4326")
+    gdf_wgs.to_file(geojson_path, driver="GeoJSON")
+
+    doc = ezdxf.new('R2010')
+    msp = doc.modelspace()
+    coords = list(gdf_utm.geometry.iloc[0].exterior.coords)
+    msp.add_lwpolyline(coords, close=True, dxfattribs={'color': 5})
+    doc.saveas(dxf_path)
+
+    return {
+        "area_sqm": area_sqm,
+        "area_ha": area_sqm / 10000.0,
+        "utm_name": zones["utm_name"]
+    }
+
+
+def render_satellite_map(lat: float, lon: float, polygon_coords: list = None) -> BytesIO:
+    """Google Hybrid (Kosmik surat + yo'llar va joy nomlari) ni brauzer User-Agent bilan aniq yuklab chizadi."""
+    zoom = 17
+    if polygon_coords and len(polygon_coords) >= 3:
+        lats = [p[0] for p in polygon_coords]
+        lons = [p[1] for p in polygon_coords]
+        lat = sum(lats) / len(lats)
+        lon = sum(lons) / len(lons)
+        span = max(max(lats) - min(lats), max(lons) - min(lons))
+        if span > 0.05:
+            zoom = 13
+        elif span > 0.01:
+            zoom = 15
+        elif span > 0.003:
+            zoom = 16
+
+    def deg2num(lt, ln, zm):
+        lat_rad = math.radians(lt)
+        n = 2.0 ** zm
+        xtile = (ln + 180.0) / 360.0 * n
+        ytile = (1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n
+        return xtile, ytile
+
+    cx, cy = deg2num(lat, lon, zoom)
+    center_tx, center_ty = int(cx), int(cy)
+
+    grid_size = 3
+    tile_px = 256
+    canvas = Image.new("RGB", (grid_size * tile_px, grid_size * tile_px), (230, 230, 230))
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+
+    for dx in range(-1, 2):
+        for dy in range(-1, 2):
+            tx = center_tx + dx
+            ty = center_ty + dy
+            url = f"https://mt1.google.com/vt/lyrs=y&x={tx}&y={ty}&z={zoom}"
+            try:
+                r = requests.get(url, headers=headers, timeout=5)
+                if r.status_code == 200:
+                    tile_img = Image.open(BytesIO(r.content)).convert("RGB")
+                    canvas.paste(tile_img, ((dx + 1) * tile_px, (dy + 1) * tile_px))
+            except Exception:
+                pass
+
+    draw = ImageDraw.Draw(canvas, "RGBA")
+
+    def to_pixel(lt, ln):
+        x_f, y_f = deg2num(lt, ln, zoom)
+        px = (x_f - (center_tx - 1)) * tile_px
+        py = (y_f - (center_ty - 1)) * tile_px
+        return (px, py)
+
+    if polygon_coords and len(polygon_coords) >= 3:
+        pts_px = [to_pixel(p[0], p[1]) for p in polygon_coords]
+        draw.polygon(pts_px, fill=(255, 190, 11, 80), outline=(255, 0, 110, 255))
+        draw.line(pts_px + [pts_px[0]], fill=(255, 0, 110, 255), width=4)
+    else:
+        px, py = to_pixel(lat, lon)
+        draw.ellipse((px - 10, py - 10, px + 10, py + 10), fill=(255, 0, 85, 230), outline=(255, 255, 255, 255), width=3)
+
+    mx, my = to_pixel(lat, lon)
+    left = max(0, min(canvas.width - 700, int(mx - 350)))
+    top = max(0, min(canvas.height - 500, int(my - 250)))
+    cropped = canvas.crop((left, top, left + 700, top + 500))
+
+    bio = BytesIO()
+    cropped.save(bio, format="PNG")
+    bio.seek(0)
+    return bio
+
+
+def get_address_and_elevation(lat: float, lon: float) -> dict:
+    """Reverse Geocoding (manzil) va Open-Meteo API orqali dengiz sathidan balandlikni aniqlaydi."""
+    address = "Aniqlanmadi"
+    try:
+        geolocator = Nominatim(user_agent="geokadastr_pro_bot_uz")
+        loc = geolocator.reverse((lat, lon), language="uz", timeout=5)
+        if loc and loc.address:
+            address = loc.address
     except Exception:
+        pass
+
+    elevation = None
+    try:
+        resp = requests.get(
+            f"https://api.open-meteo.com/v1/elevation?latitude={lat}&longitude={lon}",
+            timeout=5
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            elevation = data.get("elevation", [None])[0]
+    except Exception:
+        pass
+
+    return {"address": address, "elevation_m": elevation}
+
+
+def geocode_text_address(query: str) -> tuple[float, float, str]:
+    """Matnli manzildan koordinata topadi."""
+    geolocator = Nominatim(user_agent="geokadastr_pro_bot_uz")
+    loc = geolocator.geocode(query, timeout=6)
+    if not loc:
+        raise ValueError("Manzil topilmadi.")
+    return loc.latitude, loc.longitude, loc.address
+
+
+# ==========================================================
+# DATA PAPKASIDAGI GEOJSON QATLAMLAR BILAN ISHLASH
+# ==========================================================
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ADMIN_GEOJSON_PATH = os.path.join(BASE_DIR, "data", "uz_admin_boundaries.geojson")
+LANDUSE_GEOJSON_PATH = os.path.join(BASE_DIR, "data", "landuse_qashqadaryo.geojson")
+
+_GEO_LOCK = threading.Lock()
+_ADMIN_GDF: Optional[gpd.GeoDataFrame] = None
+_LANDUSE_GDF: Optional[gpd.GeoDataFrame] = None
+
+
+def _load_cached_gdf(path: str) -> Optional[gpd.GeoDataFrame]:
+    if not os.path.exists(path):
         return None
+    gdf = gpd.read_file(path)
+    if gdf.crs is None:
+        gdf = gdf.set_crs("EPSG:4326")
+    else:
+        gdf = gdf.to_crs("EPSG:4326")
+    return gdf[gdf.geometry.notnull()].copy()
 
 
-def geocode_text_address(query: str) -> dict[str, Any] | None:
-    """
-    Matn ko'rinishidagi manzil yoki hudud nomini (masalan: 'Yakkabog' tumani')
-    koordinatalarga (lat, lon) o'tkazadi.
-    """
-    cleaned = " ".join((query or "").strip().split())
-    if not cleaned:
+def _find_matching_row(gdf: Optional[gpd.GeoDataFrame], pt: Point) -> Optional[Dict[str, Any]]:
+    if gdf is None or gdf.empty:
         return None
+    try:
+        candidates_idx = list(gdf.sindex.query(pt, predicate="intersects"))
+    except Exception:
+        candidates_idx = list(range(len(gdf)))
 
-    candidates = [cleaned]
-    # Apostrof / tutuq belgisi farqlarini ham sinab ko'rish
-    alt = cleaned.replace("ʻ", "'").replace("ʼ", "'").replace("`", "'")
-    if alt != cleaned:
-        candidates.append(alt)
-    if "tumani" not in cleaned.lower() and "viloyati" not in cleaned.lower() and "shahri" not in cleaned.lower():
-        candidates.append(f"{cleaned} tumani")
-        candidates.append(f"{cleaned}, O'zbekiston")
-
-    for cand in candidates:
-        res = _nominatim_search(cand, country_bias=True)
-        if res:
-            return res
-
-    for cand in candidates:
-        res = _nominatim_search(cand, country_bias=False)
-        if res:
-            return res
-
+    for idx in candidates_idx:
+        row = gdf.iloc[idx]
+        geom = row.geometry
+        if geom is None or geom.is_empty:
+            continue
+        if geom.contains(pt) or geom.touches(pt) or geom.intersects(pt):
+            return row.to_dict()
     return None
+
+
+def _pick_field(data: Dict[str, Any], candidates: list[str]) -> Optional[str]:
+    lower_map = {str(k).lower(): v for k, v in data.items() if k != "geometry"}
+    for cand in candidates:
+        val = lower_map.get(cand.lower())
+        if val is not None and str(val).strip() != "":
+            return str(val).strip()
+    return None
+
+
+def lookup_region_and_landuse(lat: float, lon: float) -> Dict[str, Optional[str]]:
+    """Koordinata (WGS84) bo'yicha viloyat, tuman va Qashqadaryo yer toifasini aniqlaydi."""
+    global _ADMIN_GDF, _LANDUSE_GDF
+
+    with _GEO_LOCK:
+        if _ADMIN_GDF is None:
+            _ADMIN_GDF = _load_cached_gdf(ADMIN_GEOJSON_PATH)
+        if _LANDUSE_GDF is None:
+            _LANDUSE_GDF = _load_cached_gdf(LANDUSE_GEOJSON_PATH)
+
+    pt = Point(lon, lat)
+
+    admin_row = _find_matching_row(_ADMIN_GDF, pt)
+    region = None
+    district = None
+    if admin_row:
+        region = _pick_field(admin_row, ["region", "viloyat", "name_1", "adm1_uz", "shape1", "province"])
+        district = _pick_field(admin_row, ["district", "tuman", "name_2", "adm2_uz", "shape2", "rayon"])
+
+    land_row = _find_matching_row(_LANDUSE_GDF, pt)
+    landuse_type = None
+    if land_row:
+        landuse_type = _pick_field(
+            land_row,
+            ["landuse", "land_use", "fclass", "type", "toifa", "category", "name", "yer_turi"],
+        )
+
+    return {
+        "region": region,
+        "district": district,
+        "landuse": landuse_type,
+    }
+```[cite: 2]
+
+Ushbu kodni `C:\Users\User\Desktop\gis_bot\geo_utils.py` fayliga saqlab, tekshirib ko‘ring.
