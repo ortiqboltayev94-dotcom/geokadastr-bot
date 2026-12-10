@@ -17,3 +17,11 @@ DB_PATH: str = os.getenv("DB_PATH", "geokadastr.db")
 TEMP_DIR: str = os.getenv("TEMP_DIR", "temp_geo")
 PAYMENT_CARD: str = os.getenv("PAYMENT_CARD", "8600 0000 0000 0000")
 ADMIN_CONTACT: str = os.getenv("ADMIN_CONTACT", "@admin")
+
+# Kadastr Detektivi Mini App sozlamalari
+GAME_BASE_URL: str = os.getenv(
+    "GAME_BASE_URL",
+    "https://SIZNING-TUNNEL-MANZILINGIZ.trycloudflare.com",
+).strip().rstrip("/")
+GAME_APP_URL: str = os.getenv("GAME_APP_URL", f"{GAME_BASE_URL}/game/app").strip()
+ALLOW_DEV_AUTH: bool = os.getenv("ALLOW_DEV_AUTH", "0").strip() == "1"
