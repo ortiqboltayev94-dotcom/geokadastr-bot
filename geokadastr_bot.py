@@ -50,6 +50,7 @@ from database import (
     set_phone,
     set_vip,
 )
+from detektiv_router import router as detektiv_router
 from geo_utils import (
     build_polygon_and_dxf,
     calc_distance_azimuth,
@@ -81,6 +82,7 @@ if not BOT_TOKEN:
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 dp.include_router(shop_router)
+dp.include_router(detektiv_router)
 
 genai_client: Optional[genai.Client] = None
 if GEMINI_API_KEY:
@@ -142,8 +144,9 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
             [KeyboardButton(text="📐 Poligon+DXF"), KeyboardButton(text="⭕ Bufer zona")],
             [KeyboardButton(text="🔍 Manzil ➔ GPS"), KeyboardButton(text="📊 Fayllar")],
             [KeyboardButton(text="🏗 Qurilish hisobi"), KeyboardButton(text="🏪 Qurilish materiallari")],
-            [KeyboardButton(text="🤖 AI Ekspert"), KeyboardButton(text="💎 Profil / VIP")],
-            [KeyboardButton(text="🌐 Til"), KeyboardButton(text="❌ Bekor qilish")],
+            [KeyboardButton(text="🕹 Kadastr Detektivi"), KeyboardButton(text="🤖 AI Ekspert")],
+            [KeyboardButton(text="💎 Profil / VIP"), KeyboardButton(text="🌐 Til")],
+            [KeyboardButton(text="❌ Bekor qilish")],
         ],
         resize_keyboard=True,
     )
