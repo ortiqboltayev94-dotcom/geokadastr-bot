@@ -1,4 +1,7 @@
+<<<<<<< HEAD
 import os
+=======
+>>>>>>> 4f93ae56166cb1c34588577cb027b59d6579115d
 from aiogram import Router, F
 from aiogram.types import (
     Message,
@@ -6,6 +9,7 @@ from aiogram.types import (
     InlineKeyboardButton,
     WebAppInfo,
 )
+<<<<<<< HEAD
 
 router = Router()
 
@@ -17,6 +21,12 @@ GAME_BASE_URL = os.getenv(
 
 GAME_APP_URL = f"{GAME_BASE_URL}/game/app"
 
+=======
+from config import GAME_APP_URL
+
+router = Router()
+
+>>>>>>> 4f93ae56166cb1c34588577cb027b59d6579115d
 
 def detektiv_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
@@ -40,4 +50,8 @@ async def open_detektiv_cmd(message: Message) -> None:
         "O‘yinni boshlash uchun pastdagi tugmani bosing:",
         reply_markup=detektiv_keyboard(),
         parse_mode="HTML",
+<<<<<<< HEAD
     )
+=======
+    )
+>>>>>>> 4f93ae56166cb1c34588577cb027b59d6579115d
