@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kadastr Detektivi: AI bilan duel</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css" />
+  <style>
+    :root {
+      --bg: #0a192f;
+      --card: #112240;
+      --text: #e6f1ff;
+      --muted: #8892b0;
+      --accent: #00e5ff;
+      --gold: #ffd166;
+      --border: #233554;
+    }
+    body.light {
+      --bg: #f4f7fb;
+      --card: #ffffff;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #0284c7;
+      --gold: #d97706;
+      --border: #cbd5e1;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 12px;
+    }
+    .app { max-width: 780px; margin: 0 auto; }
+    .top-bar {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 8px; background: var(--card); border: 1px solid var(--border);
+      padding: 10px 14px; border-radius: 12px; margin-bottom: 10px;
+    }
+    .badge {
+      background: rgba(0, 229, 255, 0.12); border: 1px solid var(--accent);
+      color: var(--accent); padding: 4px 10px; border-radius: 999px; font-size: 13px; font-weight: 600;
+    }
+    .tabs { display: flex; gap: 8px; margin-bottom: 10px; }
+    .tab-btn {
+      flex: 1; padding: 10px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--card); color: var(--text); font-weight: 600; cursor: pointer;
+    }
+    .tab-btn.active { background: var(--accent); color: #061220; border-color: var(--accent); }
+    .map-wrap { position: relative; margin-bottom: 10px; }
+    #map { height: 340px; width: 100%; border-radius: 12px; border: 1px solid var(--border); background: #0d1f3c; }
+    .zoom-pill {
+      position: absolute; bottom: 28px; left: 10px; z-index: 600;
+      background: rgba(10, 25, 47, 0.9); color: #e6f1ff; border: 1px solid var(--accent);
+      padding: 4px 9px; border-radius: 6px; font-size: 12px; pointer-events: none;
+    }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 12px; padding: 14px; margin-bottom: 10px;
+    }
+    .story { line-height: 1.5; margin: 0 0 10px 0; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    button, select, input {
+      padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--text); font-size: 14px;
+    }
+    button.primary { background: var(--accent); color: #061220; font-weight: 700; border: none; cursor: pointer; }
+    button.gold { background: var(--gold); color: #111827; font-weight: 700; border: none; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .result-box { margin-top: 10px; padding: 10px; border-radius: 8px; background: rgba(0, 229, 255, 0.08); font-size: 14px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { padding: 8px; border-bottom: 1px solid var(--border); text-align: left; }
+  </style>
+</head>
+<body>
+<div class="app">
+  <div class="top-bar">
+    <div>
+      <strong>Kadastr Detektivi</strong>
+      <span id="rankBadge" class="badge">Stajyor</span>
+    </div>
+    <div>
+      <span>Ball: <strong id="scoreVal">0</strong></span>
+      <button onclick="cycleBasemap()">Xarita: <span id="basemapLabel">Esri World</span></button>
+      <button onclick="toggleTheme()">Mavzu</button>
+      <button onclick="loadCase('daily')">Kunlik</button>
+      <button onclick="loadCase('practice')">Mashq</button>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button id="tabInvestigate" class="tab-btn active" onclick="switchTab('investigate')">1. Tergov</button>
+    <button id="tabDuel" class="tab-btn" onclick="switchTab('duel')">2. Duel</button>
+    <button id="tabBoard" class="tab-btn" onclick="switchTab('board')">Reyting</button>
+  </div>
+
+  <div class="map-wrap">
+    <div id="map"></div>
+    <div id="zoomBadge" class="zoom-pill">Zoom: 21 (~2 m)</div>
+  </div>
+
+  <!-- 1-BOSQICH: TERGOV -->
+  <div id="panelInvestigate" class="card">
+    <p id="storyText" class="story">Yuklanmoqda...</p>
+    <div><strong>Dalillar (har biri -30 ball):</strong></div>
+    <div id="cluesButtons" class="row"></div>
+
+    <div class="row" style="margin-top: 14px;">
+      <label>Kim haq?
+        <select id="winnerSelect">
+          <option value="A">A uchastka egasi</option>
+          <option value="B">B uchastka egasi</option>
+          <option value="BOTH_WRONG">Ikkalasi ham nohaq</option>
+        </select>
+      </label>
+      <label>Tortishuv maydoni (m²):
+        <input id="areaInput" type="number" step="0.1" value="50" style="width: 110px;" />
+      </label>
+      <button class="primary" onclick="submitVerdict()">Hukm chiqarish</button>
+    </div>
+    <div id="verdictResult" class="result-box" style="display:none;"></div>
+  </div>
+
+  <!-- 2-BOSQICH: DUEL -->
+  <div id="panelDuel" class="card" style="display:none;">
+    <p style="margin-top:0;">Xaritada yangi chegara ko'pburchagini chizing (chapdagi chizish asbobi bilan).</p>
+    <div class="row">
+      <label>Uchastka:
+        <select id="duelParcel">
+          <option value="A">A uchastka</option>
+          <option value="B">B uchastka</option>
+        </select>
+      </label>
+      <label>Rejim:
+        <select id="duelMode">
+          <option value="clean">Toza chiz (+200)</option>
+          <option value="trick">Aldab ko'r (+400)</option>
+        </select>
+      </label>
+      <button class="primary" onclick="checkDuel()">Tekshirish</button>
+      <button class="gold" onclick="saveAndShare()">Ballni saqlash va ulashish</button>
+    </div>
+    <div id="duelResult" class="result-box" style="display:none;"></div>
+  </div>
+
+  <!-- REYTING -->
+  <div id="panelBoard" class="card" style="display:none;">
+    <h3 style="margin-top:0;">Detektivlar reytingi</h3>
+    <table>
+      <thead>
+        <tr><th>#</th><th>Ishtirokchi</th><th>Daraja</th><th>Streak</th><th>Ball</th></tr>
+      </thead>
+      <tbody id="boardBody"></tbody>
+    </table>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
+<script>
+  const API_BASE = "";
+  const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+  if (tg) { tg.expand(); }
+
+  let currentCase = null;
+  let totalScore = 0;
+  let unlockedClues = [];
+  let drawnLayer = null;
+
+  const TARGET_ZOOM_2M = 21;
+
+  const map = L.map("map", {
+    maxZoom: 22,
+    minZoom: 3,
+  }).setView([38.92, 66.77], TARGET_ZOOM_2M);
+
+  const zoomBadge = document.getElementById("zoomBadge");
+  function approxMetersPerPx(lat, z) {
+    return (156543.03392 * Math.cos((lat * Math.PI) / 180)) / Math.pow(2, z);
+  }
+  function updateZoomLabel() {
+    const z = map.getZoom();
+    const mpp = approxMetersPerPx(map.getCenter().lat, z);
+    const labelM = mpp >= 1 ? `~${mpp.toFixed(1)} m` : `~${(mpp * 100).toFixed(0)} sm`;
+    zoomBadge.textContent = `Zoom: ${z} (${labelM}/px)`;
+  }
+
+  // zoom 18-22 da ham aniq kadastr to'ri ko'rinishi uchun
+  map.createPane("cadastreGridPane");
+  map.getPane("cadastreGridPane").style.zIndex = 350;
+  map.getPane("cadastreGridPane").style.pointerEvents = "none";
+
+  const cadastreOverlayGrid = L.gridLayer({
+    pane: "cadastreGridPane",
+    maxZoom: 22,
+    createTile: function (coords) {
+      const tile = document.createElement("div");
+      if (coords.z >= 18) {
+        tile.style.border = "1px solid rgba(0, 229, 255, 0.22)";
+        tile.style.boxShadow = "inset 0 0 0 1px rgba(255, 209, 102, 0.08)";
+        tile.style.fontSize = "10px";
+        tile.style.padding = "2px 4px";
+        tile.style.color = "rgba(230, 241, 255, 0.75)";
+        tile.textContent = `Z${coords.z}`;
+      }
+      return tile;
+    },
+  }).addTo(map);
+
+  const gridBaseLayer = L.gridLayer({
+    maxZoom: 22,
+    createTile: function (coords) {
+      const tile = document.createElement("div");
+      tile.style.border = "1px dashed rgba(0, 229, 255, 0.3)";
+      tile.style.fontSize = "10px";
+      tile.style.padding = "3px";
+      tile.style.color = "rgba(136, 146, 176, 0.8)";
+      tile.textContent = `z${coords.z}`;
+      return tile;
+    },
+  });
+
+  // Esri World: 17-zoomgacha tayl olib, 18-22 da rasmni kattalashtirib beradi
+  const esriLayer = L.tileLayer(
+    "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    { maxZoom: 22, maxNativeZoom: 17, attribution: "Esri World Imagery" }
+  );
+
+  const osmLayer = L.tileLayer(
+    "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+    { maxZoom: 22, maxNativeZoom: 19, attribution: "OSM" }
+  );
+
+  const BASEMAPS = [
+    { name: "Esri World", layer: esriLayer },
+    { name: "OSM", layer: osmLayer },
+    { name: "Toza fon", layer: gridBaseLayer },
+  ];
+
+  let basemapIdx = 0;
+  let activeBasemap = BASEMAPS[0].layer.addTo(map);
+  updateZoomLabel();
+
+  map.on("zoomend moveend", updateZoomLabel);
+
+  function cycleBasemap() {
+    map.removeLayer(activeBasemap);
+    basemapIdx = (basemapIdx + 1) % BASEMAPS.length;
+    const next = BASEMAPS[basemapIdx];
+    activeBasemap = next.layer.addTo(map);
+    document.getElementById("basemapLabel").textContent = next.name;
+    updateZoomLabel();
+  }
+
+  const parcelLayer = L.geoJSON(null, {
+    style: (f) => ({
+      color: f.properties.parcel === "A" ? "#00e5ff" : "#ffd166",
+      weight: 2,
+      fillOpacity: 0.25,
+    }),
+    onEachFeature: (f, layer) => layer.bindPopup(f.properties.label || ""),
+  }).addTo(map);
+
+  const extraLayer = L.geoJSON(null, {
+    style: { color: "#ff4d6d", weight: 2, dashArray: "5,5", fillOpacity: 0.15 },
+  }).addTo(map);
+
+  const drawnItems = new L.FeatureGroup().addTo(map);
+  const drawControl = new L.Control.Draw({
+    draw: { polygon: true, polyline: false, rectangle: true, circle: false, marker: false, circlemarker: false },
+    edit: { featureGroup: drawnItems, remove: true },
+  });
+  map.addControl(drawControl);
+
+  map.on(L.Draw.Event.CREATED, (e) => {
+    drawnItems.clearLayers();
+    drawnLayer = e.layer;
+    drawnItems.addLayer(drawnLayer);
+  });
+
+  function toggleTheme() {
+    document.body.classList.toggle("light");
+  }
+
+  function switchTab(tab) {
+    ["investigate", "duel", "board"].forEach((t) => {
+      document.getElementById("tab" + t.charAt(0).toUpperCase() + t.slice(1)).classList.toggle("active", t === tab);
+    });
+    document.getElementById("panelInvestigate").style.display = tab === "investigate" ? "block" : "none";
+    document.getElementById("panelDuel").style.display = tab === "duel" ? "block" : "none";
+    document.getElementById("panelBoard").style.display = tab === "board" ? "block" : "none";
+    if (tab === "board") loadLeaderboard();
+    setTimeout(() => { map.invalidateSize(); updateZoomLabel(); }, 100);
+  }
+
+  async function loadCase(mode = "daily") {
+    unlockedClues = [];
+    extraLayer.clearLayers();
+    drawnItems.clearLayers();
+    drawnLayer = null;
+    document.getElementById("verdictResult").style.display = "none";
+    document.getElementById("duelResult").style.display = "none";
+
+    const res = await fetch(`${API_BASE}/game/case/today?mode=${mode}`);
+    currentCase = await res.json();
+    document.getElementById("storyText").textContent = currentCase.story;
+
+    parcelLayer.clearLayers();
+    parcelLayer.addData(currentCase.geojson);
+    if (parcelLayer.getBounds().isValid()) {
+      map.setView(parcelLayer.getBounds().getCenter(), TARGET_ZOOM_2M);
+    } else {
+      map.setView([38.92, 66.77], TARGET_ZOOM_2M);
+    }
+    setTimeout(() => {
+      map.invalidateSize();
+      map.setZoom(TARGET_ZOOM_2M);
+      updateZoomLabel();
+    }, 120);
+
+    const cluesDiv = document.getElementById("cluesButtons");
+    cluesDiv.innerHTML = "";
+    (currentCase.available_clues || []).forEach((c) => {
+      const btn = document.createElement("button");
+      btn.textContent = `${c.title} (-${c.cost})`;
+      btn.onclick = () => unlockClue(c.id, btn);
+      cluesDiv.appendChild(btn);
+    });
+  }
+
+  async function unlockClue(clueId, btn) {
+    if (unlockedClues.includes(clueId) || !currentCase) return;
+    const res = await fetch(`${API_BASE}/game/clue/unlock`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ case_id: currentCase.case_id, clue_id: clueId }),
+    });
+    const data = await res.json();
+    unlockedClues.push(clueId);
+    totalScore = Math.max(0, totalScore - 30);
+    document.getElementById("scoreVal").textContent = totalScore;
+    btn.disabled = true;
+
+    if (data.data && data.data.geojson) {
+      extraLayer.addData(data.data.geojson);
+    }
+    const box = document.getElementById("verdictResult");
+    box.style.display = "block";
+    box.innerHTML = `<strong>Dalil ochildi:</strong> ${data.data.description || ""} <pre style="white-space:pre-wrap;margin:6px 0 0;">${JSON.stringify(data.data, null, 2)}</pre>`;
+  }
+
+  async function submitVerdict() {
+    if (!currentCase) return;
+    const winner = document.getElementById("winnerSelect").value;
+    const estArea = parseFloat(document.getElementById("areaInput").value || "0");
+
+    const res = await fetch(`${API_BASE}/game/verdict`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        case_id: currentCase.case_id,
+        winner,
+        estimated_dispute_area_m2: estArea,
+        unlocked_clues: unlockedClues,
+      }),
+    });
+    const r = await res.json();
+    totalScore += r.subtotal_score || 0;
+    document.getElementById("scoreVal").textContent = totalScore;
+
+    const box = document.getElementById("verdictResult");
+    box.style.display = "block";
+    box.innerHTML = `
+      <div><strong>Hukm:</strong> ${r.verdict_correct ? "To'g'ri!" : "Noto'g'ri"} (Asl haqiqat: <strong>${r.true_winner}</strong>)</div>
+      <div><strong>Haqiqiy tortishuv maydoni:</strong> ${r.true_dispute_area_m2} m² (xato: ${r.area_error_pct}%)</div>
+      <div><strong>Qo'shilgan ball:</strong> +${r.subtotal_score}</div>
+    `;
+  }
+
+  async function checkDuel() {
+    if (!currentCase) return;
+    if (!drawnLayer) {
+      alert("Avval xaritada ko'pburchak chizing!");
+      return;
+    }
+    const geojson = drawnLayer.toGeoJSON().geometry;
+    const targetParcel = document.getElementById("duelParcel").value;
+    const mode = document.getElementById("duelMode").value;
+
+    const res = await fetch(`${API_BASE}/game/duel/check`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        case_id: currentCase.case_id,
+        target_parcel: targetParcel,
+        mode,
+        geometry: geojson,
+      }),
+    });
+    const r = await res.json();
+    totalScore += r.score_delta || 0;
+    document.getElementById("scoreVal").textContent = totalScore;
+
+    const box = document.getElementById("duelResult");
+    box.style.display = "block";
+    box.innerHTML = `
+      <div><strong>Natija:</strong> ${r.explanation || ""}</div>
+      <div style="margin-top:4px;font-size:12px;color:var(--muted);">
+        Kesishma: ${r.overlap_area_m2} m² | Bo'shliq: ${r.gap_area_m2} m² | Maydon farqi: ${r.area_diff_pct}% | +${r.score_delta} ball
+      </div>
+    `;
+  }
+
+  async function saveAndShare() {
+    if (!currentCase) return;
+    const headers = { "Content-Type": "application/json" };
+    if (tg && tg.initData) {
+      headers["X-Telegram-Init-Data"] = tg.initData;
+    } else {
+      headers["X-Dev-User-Id"] = "1001";
+      headers["X-Dev-Username"] = "detektiv_sinov";
+    }
+
+    const res = await fetch(`${API_BASE}/game/score`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        case_id: currentCase.case_id,
+        score: totalScore,
+        mode: currentCase.mode,
+      }),
+    });
+    const saved = await res.json();
+    if (saved.total_score !== undefined) {
+      totalScore = saved.total_score;
+      document.getElementById("scoreVal").textContent = totalScore;
+      document.getElementById("rankBadge").textContent = saved.rank || "Stajyor";
+    }
+
+    const shareText = `Men bugun ${totalScore} ball oldim`;
+    if (tg && tg.switchInlineQuery) {
+      tg.switchInlineQuery(shareText, ["users", "groups"]);
+    } else if (navigator.clipboard) {
+      navigator.clipboard.writeText(shareText);
+      alert(`Ulashish matni nusxalandi: "${shareText}"`);
+    }
+  }
+
+  async function loadLeaderboard() {
+    const res = await fetch(`${API_BASE}/game/leaderboard`);
+    const data = await res.json();
+    const tbody = document.getElementById("boardBody");
+    tbody.innerHTML = "";
+    (data.items || []).forEach((item) => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td>${item.position}</td><td>${item.username}</td><td>${item.rank}</td><td>${item.streak_days}k</td><td><strong>${item.total_score}</strong></td>`;
+      tbody.appendChild(tr);
+    });
+  }
+
+  loadCase("daily");
+</script>
+</body>
+</html>
