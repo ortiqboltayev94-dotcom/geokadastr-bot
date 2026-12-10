@@ -94,16 +94,26 @@ def set_vip(user_id: int, status: int):
 
 
 def increment_usage(user_id: int):
-    conn = get_conn()
     today = str(date.today())
     u = get_user(user_id)
     new_daily = (u["daily_count"] + 1) if u["last_date"] == today else 1
+    conn = get_conn()
     conn.execute(
         "UPDATE users SET daily_count = ?, last_date = ?, total_requests = total_requests + 1 WHERE user_id = ?",
         (new_daily, today, user_id)
     )
     conn.commit()
     conn.close()
+
+
+def check_and_increment_limit(user_id: int, *args, **kwargs):
+    """Barcha foydalanuvchilarga cheklovsiz ruxsat beradi va so'rovni qayd etadi."""
+    if user_id:
+        try:
+            increment_usage(user_id)
+        except Exception:
+            pass
+    return True, None
 
 
 def get_stats() -> dict:
