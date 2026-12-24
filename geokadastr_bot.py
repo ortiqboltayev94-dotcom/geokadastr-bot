@@ -1,272 +1,32 @@
 import asyncio
+import io
+import re
+from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from config import BOT_TOKEN, ADMIN_IDS, FREE_DAILY_LIMIT
-import database
-import geo_utils as geo
-from detektiv_router import open_detektiv_cmd
-import os
-
-
-from aiogram import Bot, Dispatcher, F, types
-from aiogram.filters import Command
-from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import State, StatesGroup
+from aiogram import Bot, Dispatcher, types, F
 from aiogram.types import (
     BufferedInputFile,
-    KeyboardButton,
-    ReplyKeyboardMarkup,
+    InlineKeyboardMarkup,
+    InlineKeyboardButton,
+    WebAppInfo,
 )
-from anthropic import Anthropic
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.storage.memory import SimpleEventIsolation
+from config import BOT_TOKEN, ADMIN_IDS, FREE_DAILY_LIMIT, GAME_APP_URL
+import database
+import geo_utils as geo
+import assistant_service
+from bot_menu import tr, name, menu, prompt, LABELS, LANGS, GROUPS
+from exchange import read_vector, export, MAX_BYTES
+from survey import metric, parcel, check, split_frame
+from parcel_report import report
+
+dp = Dispatcher(events_isolation=SimpleEventIsolation())
+workers = asyncio.Semaphore(3)
 
 
-# ==========================================================
-# KONFIGURATSIYA
-# ==========================================================
-TOKEN = BOT_TOKEN
-if not TOKEN:
-    raise RuntimeError("BOT_TOKEN topilmadi")
-ANTHROPIC_API_KEY = (os.getenv("ANTHROPIC_API_KEY") or "").strip()
-CLAUDE_MODEL = (os.getenv("CLAUDE_MODEL") or "claude-sonnet-4-5").strip()
-
-
-claude_client = (
-    Anthropic(api_key=ANTHROPIC_API_KEY, timeout=25, max_retries=1)
-    if ANTHROPIC_API_KEY
-    else None
-)
-
-# ==========================================================
-# BOT VA DISPATCHER YARATISH
-# ==========================================================
-bot = Bot(token=TOKEN)
-dp = Dispatcher()
-
-
-# ==========================================================
-# FSM STATES
-# ==========================================================
-class GeoStates(StatesGroup):
-    waiting_coord_convert = State()
-    waiting_reverse_coord = State()
-    waiting_two_points = State()
-    waiting_polygon_points = State()
-    waiting_buffer_input = State()
-    waiting_address_search = State()
-    waiting_broadcast = State()
-    waiting_ai_question = State()
-
-
-# ==========================================================
-# AI EKSPERT FUNKSIYASI (CLAUDE API)
-# ==========================================================
-AI_SYSTEM_PROMPT = """Siz "GeoKadastr Pro" kompaniyasining professional AI eksperti, tajribali kadastr muhandisi va geodezistisiz.
-
-SIZNING VAZIFALARINGIZ:
-1. Kadastr xizmatlari bo'yicha maslahat berish (yer uchastkalarini xatlovdan o'tkazish, ko'chmas mulkni ro'yxatdan o'tkazish)
-2. Geodeziya va topografiya (toposyomka, chegaralarni belgilash, maydon o'lchash)
-3. Muhandislik qidiruv ishlari (geologik va geodezik tadqiqotlar)
-4. O'zbekiston Respublikasining yer va shaharsozlik qonunchiligi bo'yicha amaliy maslahatlar
-5. Kadastr hujjatlarini tayyorlash bo'yicha yo'riqnoma
-
-MULOQOT QOIDALARI:
-- Javoblaringiz aniq, professional va xushmuomala bo'lsin
-- Murakkab terminlarni oddiy tilda tushuntiring
-- Davlat idoralari (Kadastr agentligi, DXM) jarayonlariga asossiz qisqa muddat va'da qilmang
-- Qonuniy tartib va muddatlarni aniq tushuntiring
-- Agar mijoz buyurtma bermoqchi bo'lsa, ob'ekt manzili, maydoni va xizmat turini so'rang
-- Javoblarni qisqa va tushunarli qilib yozing (2-3 paragraf)
-
-- Huquqiy masalalarda tekshirilmagan muddat yoki hujjat ro‘yxatini aniq talab sifatida bermang.
-- Oddiy matn ishlating.
-"""
-
-
-def _call_claude_sync(question: str) -> str:
-    if not claude_client:
-        return "⚠️ AI ekspert hozircha sozlanmagan (`ANTHROPIC_API_KEY` topilmadi). Admin bilan bog'laning."
-
-    response = claude_client.messages.create(
-        model=CLAUDE_MODEL,
-        max_tokens=1500,
-        system=AI_SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": question}],
-    )
-    parts = [
-        block.text
-        for block in response.content
-        if getattr(block, "type", None) == "text" and getattr(block, "text", None)
-    ]
-    return "\n".join(parts).strip() or "⚠️ AI javob qaytarmadi."
-
-
-async def ask_ai_expert(question: str) -> str:
-    """Claude AI dan javob olish (event loop bloklanmasligi uchun alohida oqimda)."""
-    try:
-        return await asyncio.to_thread(_call_claude_sync, question)
-    except Exception:
-        return "AI xizmatida xatolik. Keyinroq qayta urinib ko‘ring."
-
-
-# ==========================================================
-# MATNLAR (O'zbek tilida)
-# ==========================================================
-TEXTS = {
-    "welcome": """🏛 **GeoKadastr Pro** — Professional geodeziya va kadastr xizmatlari!
-
-📐 **Xizmatlar:**
-- Koordinata konvertatsiyasi (WGS84, UTM, SK-42)
-- Ikki nuqta orasidagi masofa va azimut
-- Ko'pburchak maydoni hisoblash
-- Buffer zona yaratish
-- Manzil qidirish
-
-🤖 **Yangi funksiya:** `/ask` — AI ekspertga savol bering!""",
-    "btn_loc": "📍 Mening joylashuvim",
-    "btn_conv": "🔄 Koordinata konvertatsiya",
-    "btn_rev": "🔙 Teskari konvertatsiya",
-    "btn_dist": "📏 Masofa o'lchash",
-    "btn_poly": "🔷 Ko'pburchak maydoni",
-    "btn_buf": "⭕ Buffer zona",
-    "btn_addr": "🏠 Manzil qidirish",
-    "btn_files": "📁 Fayllarni qayta ishlash",
-    "btn_vip": "👤 Profil",
-    "btn_lang": "🌐 Tilni o'zgartirish",
-    "btn_cancel": "❌ Bekor qilish",
-    "btn_ask_ai": "🤖 AI Ekspert",
-    "ask_conv": "🔄 Koordinatalarni kiriting:\n\n**Format:** `38.8612, 65.7847`\n**Yoki DMS:** `38°51'40.3\"N 65°47'05.0\"E`",
-    "ask_rev": "🔙 UTM yoki SK-42 koordinatalarini kiriting:\n\n**Format:** `UTM 741520.50, 4305120.20, 41`\n**Yoki:** `SK42 4305120.20, 11741520.50, 11`",
-    "ask_dist": "📏 Ikki nuqtani kiriting (har biri alohida qatorda):\n\n```\n38.8612, 65.7847\n38.8625, 65.7860\n```",
-    "ask_poly": "🔷 Ko'pburchak nuqtalarini kiriting (kamida 3 ta):\n\n```\n38.8612, 65.7847\n38.8625, 65.7860\n38.8630, 65.7855\n```",
-    "ask_buf": "⭕ Buffer zona uchun:\n\n**Format:** `lat, lon, radius_m`\n**Misol:** `38.8612, 65.7847, 100`",
-    "ask_addr": "🏠 Manzilni yozing:\n\n**Misol:** `Toshkent, Navoiy ko'chasi 9`",
-    "ask_ai": "🤖 AI Ekspertga savolingizni yozing:\n\nKadastr, geodeziya, qonunchilik bo'yicha har qanday savol berishingiz mumkin!",
-    "limit_reached": "⚠️ Bepul limit tugadi (5/5). VIP olish uchun admin bilan bog'laning.",
-    "wait": "⏳ Hisoblanmoqda...",
-}
-
-
-# ==========================================================
-# KLAVIATURALAR
-# ==========================================================
-def get_menu():
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [KeyboardButton(text=TEXTS["btn_loc"], request_location=True)],
-            [
-                KeyboardButton(text=TEXTS["btn_conv"]),
-                KeyboardButton(text=TEXTS["btn_rev"]),
-            ],
-            [
-                KeyboardButton(text=TEXTS["btn_dist"]),
-                KeyboardButton(text=TEXTS["btn_poly"]),
-            ],
-            [
-                KeyboardButton(text=TEXTS["btn_buf"]),
-                KeyboardButton(text=TEXTS["btn_addr"]),
-            ],
-            [KeyboardButton(text=TEXTS["btn_ask_ai"]), KeyboardButton(text="/game")],
-            [
-                KeyboardButton(text=TEXTS["btn_vip"]),
-                KeyboardButton(text=TEXTS["btn_cancel"]),
-            ],
-        ],
-        resize_keyboard=True,
-    )
-
-
-# ==========================================================
-# HANDLERS
-# ==========================================================
-def register(message):
-    user = message.from_user
-    database.register_user(user.id, user.full_name, user.username)
-
-
-@dp.message(F.text.in_([TEXTS["btn_cancel"]]))
-async def cmd_cancel(message: types.Message, state: FSMContext):
-    await state.clear()
-    await asyncio.to_thread(register, message)
-    await message.answer(
-        TEXTS["welcome"], reply_markup=get_menu(), parse_mode="Markdown"
-    )
-
-
-@dp.message(Command("start"))
-async def cmd_start(message: types.Message, state: FSMContext):
-    await state.clear()
-    await asyncio.to_thread(register, message)
-    await message.answer(
-        TEXTS["welcome"], reply_markup=get_menu(), parse_mode="Markdown"
-    )
-
-
-@dp.message(Command("game", "detektiv"))
-async def game_entry(message: types.Message, state: FSMContext):
-    await state.clear()
-    await open_detektiv_cmd(message)
-
-
-@dp.message(Command("ask"))
-async def cmd_ask(message: types.Message, state: FSMContext):
-    await state.set_state(GeoStates.waiting_ai_question)
-    await message.answer(TEXTS["ask_ai"], parse_mode="Markdown")
-
-
-@dp.message(F.text.in_([TEXTS["btn_ask_ai"]]))
-async def ask_ai_button(message: types.Message, state: FSMContext):
-    await state.set_state(GeoStates.waiting_ai_question)
-    await message.answer(TEXTS["ask_ai"], parse_mode="Markdown")
-
-
-@dp.message(F.text.in_([TEXTS["btn_vip"]]))
-async def show_profile(message: types.Message):
-    uid = message.from_user.id
-    await asyncio.to_thread(register, message)
-    user = await asyncio.to_thread(database.get_user, uid)
-    plan = (
-        "VIP" if user["is_vip"] else f"Bepul, kuniga {FREE_DAILY_LIMIT} ta AI so‘rovi"
-    )
-    await message.answer(f"Profil ID: {uid}\nTarif: {plan}")
-
-
-@dp.message(F.text.in_([TEXTS["btn_conv"]]))
-async def ask_convert(message: types.Message, state: FSMContext):
-    await state.set_state(GeoStates.waiting_coord_convert)
-    await message.answer(TEXTS["ask_conv"], parse_mode="Markdown")
-
-
-@dp.message(F.text.in_([TEXTS["btn_rev"]]))
-async def ask_reverse(message: types.Message, state: FSMContext):
-    await state.set_state(GeoStates.waiting_reverse_coord)
-    await message.answer(TEXTS["ask_rev"], parse_mode="Markdown")
-
-
-@dp.message(F.text.in_([TEXTS["btn_dist"]]))
-async def ask_two_points(message: types.Message, state: FSMContext):
-    await state.set_state(GeoStates.waiting_two_points)
-    await message.answer(TEXTS["ask_dist"], parse_mode="Markdown")
-
-
-@dp.message(F.text.in_([TEXTS["btn_poly"]]))
-async def ask_polygon(message: types.Message, state: FSMContext):
-    await state.set_state(GeoStates.waiting_polygon_points)
-    await message.answer(TEXTS["ask_poly"], parse_mode="Markdown")
-
-
-@dp.message(F.text.in_([TEXTS["btn_buf"]]))
-async def ask_buffer(message: types.Message, state: FSMContext):
-    await state.set_state(GeoStates.waiting_buffer_input)
-    await message.answer(TEXTS["ask_buf"], parse_mode="Markdown")
-
-
-@dp.message(F.text.in_([TEXTS["btn_addr"]]))
-async def ask_address(message: types.Message, state: FSMContext):
-    await state.set_state(GeoStates.waiting_address_search)
-    await message.answer(TEXTS["ask_addr"], parse_mode="Markdown")
-
-
-def calculate(kind, text):
+def calculate(kind, text, lang="uz"):
     if not text:
         raise ValueError
     if kind == "waiting_coord_convert":
@@ -283,7 +43,7 @@ def calculate(kind, text):
         a, b = [geo.parse_dms_or_dd(v) for v in text.splitlines()]
         r = geo.calc_distance_azimuth(*a, *b)
         return (
-            f"Masofa: {r['distance_m']:.3f} m. Azimut: {r['forward_azimuth']:.4f}°. Teskari: {r['back_azimuth']:.4f}°",
+            f"{tr(lang, 'distance')}: {r['distance_m']:.3f} m. {tr(lang, 'azimuth')}: {r['forward_azimuth']:.4f}°. {tr(lang, 'backaz')}: {r['back_azimuth']:.4f}°",
             [],
         )
     if kind == "waiting_address_search":
@@ -295,17 +55,18 @@ def calculate(kind, text):
             pts = [geo.parse_dms_or_dd(v) for v in text.splitlines() if v.strip()]
             if len(pts) < 3:
                 raise ValueError
+            metric(parcel(text))
             r = geo.build_polygon_and_dxf(pts, str(dxf))
             extra = Path(folder) / "points.docx"
             geo.generate_word_vedomost(r["gdf"], str(extra))
-            desc = f"Perimetr: {r['perimeter_m']:.2f} m"
+            desc = f"{tr(lang, 'perimeter')}: {r['perimeter_m']:.2f} m"
         elif kind == "waiting_buffer_input":
             lat, lon, radius = map(float, text.replace(",", " ").split())
             if not 0 < radius <= 100000:
                 raise ValueError
             extra = Path(folder) / "buffer.geojson"
             r = geo.create_buffer_zone(lat, lon, radius, str(extra), str(dxf))
-            desc = f"Radius: {radius} m"
+            desc = f"r: {radius} m"
         else:
             raise ValueError
         return (
@@ -314,113 +75,221 @@ def calculate(kind, text):
         )
 
 
-@dp.message(GeoStates.waiting_ai_question)
-async def process_ai_question(message: types.Message, state: FSMContext):
-    question = (message.text or "").strip()
-    if not question:
-        await message.answer("⚠️ Iltimos, matn ko‘rinishida savol yozing.")
-        return
-
-    if not claude_client:
-        await state.clear()
-        return await message.answer("AI ekspert hali sozlanmagan.")
-    await asyncio.to_thread(register, message)
-    ok, _ = await asyncio.to_thread(
-        database.check_and_increment_limit, message.from_user.id, FREE_DAILY_LIMIT
-    )
-    if not ok:
-        await state.clear()
-        return await message.answer("Bugungi AI so‘rovlar limiti tugadi.")
-    wait_msg = await message.answer("🤖 AI Ekspert o'ylayapti...")
-    answer = await ask_ai_expert(question)
-    await state.clear()
-    await wait_msg.delete()
-
-    # Telegram 4096 belgilik limitidan oshib ketsa bo‘lib yuborish
-    prefix = "💬 AI Ekspert javobi\n\n"
-    full_text = f"{prefix}{answer}"
-    if len(full_text) <= 4096:
-        await message.answer(full_text)
+def process(key, text, lang, filename=None, data=None):
+    if key not in GROUPS["files"] + ["topology", "gnss", "split", "pdf"]:
+        if filename:
+            raise ValueError("text required")
+        return calculate("waiting_" + key, text, lang)
+    epsg = None
+    if filename and filename.lower().endswith(".dxf"):
+        match = re.search(r"\bEPSG:\s*(\d+)\b", text, re.I)
+        if not match:
+            raise ValueError("EPSG")
+        epsg = int(match.group(1))
+        text = (text[: match.start()] + text[match.end() :]).strip()
+    if key == "split":
+        header, _, text = text.partition("\n")
+        count, axis = header.upper().split()
+        count = int(count)
+    if key == "gnss" and not (filename or "").lower().endswith(".csv"):
+        raise ValueError("csv")
+    if filename:
+        frame = read_vector(filename, data, epsg)
+    elif key in ("topology", "split", "pdf"):
+        frame = parcel(text)
     else:
-        for i in range(0, len(full_text), 4000):
-            await message.answer(full_text[i : i + 4000])
+        raise ValueError("file")
+    summary = f"{tr(lang, 'count')}: {len(frame)}"
+    if key in GROUPS["files"]:
+        return summary, [export(frame, key)]
+    utm = metric(frame)
+    summary += f" · EPSG:{utm.crs.to_epsg()}"
+    if key == "topology":
+        count, raw = check(utm)
+        return summary + f"\n{tr(lang, 'issues')}: {count}", [("topology.csv", raw)]
+    if key == "pdf":
+        return summary + f" · {utm.area.sum():.2f} m²", [
+            ("parcel.pdf", report(utm, lang))
+        ]
+    if key == "split":
+        if (
+            len(utm) != 1
+            or utm.geometry.iloc[0].geom_type != "Polygon"
+            or len(utm.geometry.iloc[0].exterior.coords) > 2001
+        ):
+            raise ValueError("size")
+        result = split_frame(utm, count, axis)
+        note = (
+            tr(lang, "multipart") if (result.geom_type == "MultiPolygon").any() else ""
+        )
+        return (
+            f"EPSG:{utm.crs.to_epsg()} · {count} × {utm.area.sum() / count:.4f} m²\n{note}",
+            [export(result, "geojson"), export(result, "dxf")],
+        )
+    table = utm.drop(columns="geometry").copy()
+    table["E_m"] = utm.geometry.x.round(3)
+    table["N_m"] = utm.geometry.y.round(3)
+    table["EPSG"] = utm.crs.to_epsg()
+    return summary, [
+        ("survey.csv", table.to_csv(index=False).encode("utf-8-sig")),
+        export(utm, "dxf"),
+        export(frame, "geojson"),
+    ]
 
 
-@dp.message(GeoStates.waiting_coord_convert)
-@dp.message(GeoStates.waiting_reverse_coord)
-@dp.message(GeoStates.waiting_two_points)
-@dp.message(GeoStates.waiting_polygon_points)
-@dp.message(GeoStates.waiting_buffer_input)
-@dp.message(GeoStates.waiting_address_search)
-async def process_geo(message: types.Message, state: FSMContext):
-    kind = (await state.get_state()).split(":")[-1]
+def profile(user):
+    database.register_user(user.id, user.full_name, user.username)
+    return database.get_user(user.id)
+
+
+@dp.message(F.chat.type == "private")
+async def handle(message: types.Message, state: FSMContext):
+    user = await asyncio.to_thread(profile, message.from_user)
+    lang = user["lang"] if user["lang"] in LANGS else "uz"
+    text = (message.text or "").strip()
+    saved = await state.get_data()
+    action = (
+        {
+            "start": "home",
+            "cancel": "home",
+            "menu": "home",
+            "ask": "ai",
+            "game": "game",
+            "detektiv": "game",
+            "lang": "language",
+            "admin": "admin",
+            "broadcast": "broadcast",
+        }.get(text[1:].split("@")[0])
+        if text.startswith("/")
+        else None
+    )
+    action = action or next((k for k in LABELS if name(lang, k) == text), None)
+    if message.location:
+        await state.clear()
+        return await message.answer(
+            f"WGS84: {message.location.latitude:.7f}, {message.location.longitude:.7f}",
+            reply_markup=menu(lang, "survey"),
+        )
+    if action == "location":
+        await state.clear()
+        return await message.answer(
+            name(lang, "location"), reply_markup=menu(lang, "survey")
+        )
+    if action:
+        await state.clear()
+        if action in LANGS:
+            lang = action
+            await asyncio.to_thread(database.set_language, user["user_id"], lang)
+            action = "home"
+        if action == "back":
+            action = saved.get("group", "home")
+        if action in GROUPS:
+            return await message.answer(
+                "GeoKadastr  ·  " + tr(lang, action), reply_markup=menu(lang, action)
+            )
+        if action == "account":
+            today = (
+                user["daily_count"]
+                if user["last_date"] == date.today().isoformat()
+                else 0
+            )
+            limit = "VIP" if user["is_vip"] else FREE_DAILY_LIMIT
+            return await message.answer(
+                f"ID: {user['user_id']}\n{tr(lang, 'quota')}: {today} / {limit}",
+                reply_markup=menu(lang),
+            )
+        if action in ("admin", "broadcast"):
+            if user["user_id"] not in ADMIN_IDS or action == "broadcast":
+                return await message.answer(tr(lang, "off"))
+            stats = await asyncio.to_thread(database.get_stats)
+            return await message.answer(
+                "\n".join(f"{k}: {v}" for k, v in stats.items())
+            )
+        if action == "game":
+            if not GAME_APP_URL.startswith("https://"):
+                return await message.answer(tr(lang, "off"))
+            button = InlineKeyboardButton(
+                text=tr(lang, "open"), web_app=WebAppInfo(url=GAME_APP_URL)
+            )
+            return await message.answer(
+                name(lang, "game"),
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]),
+            )
+        group = next((k for k, values in GROUPS.items() if action in values), "home")
+        if action == "ai":
+            settings = assistant_service.settings()
+            if not settings:
+                return await message.answer(tr(lang, "off"))
+            hint = tr(lang, "ai").format(provider=settings[0])
+        else:
+            hint = prompt(lang, action)
+        await state.set_state("input")
+        await state.set_data({"key": action, "group": group})
+        return await message.answer(
+            name(lang, action) + "\n" + hint, reply_markup=menu(lang, "input")
+        )
+    key = saved.get("key")
+    if not key or text.startswith("/"):
+        await state.clear()
+        return await message.answer(tr(lang, "home"), reply_markup=menu(lang))
+    group = saved["group"]
     try:
-        answer, files = await asyncio.to_thread(
-            calculate, kind, (message.text or "").strip()
-        )
-    except ValueError:
-        return await message.answer(
-            "Qiymat yoki format xato. Namunaga qarab qayta kiriting."
-        )
+        async with workers:
+            if key == "ai":
+                if not text:
+                    raise ValueError
+                settings = assistant_service.settings()
+                if not settings:
+                    return await message.answer(tr(lang, "off"))
+                ok, _ = await asyncio.to_thread(
+                    database.check_and_increment_limit,
+                    user["user_id"],
+                    FREE_DAILY_LIMIT,
+                )
+                if not ok:
+                    return await message.answer(tr(lang, "limit"))
+                result = await asyncio.wait_for(
+                    assistant_service.answer(text, lang, settings), timeout=30
+                )
+                files = []
+            else:
+                filename = data = None
+                if message.document:
+                    doc = message.document
+                    if (
+                        not doc.file_name
+                        or not doc.file_size
+                        or doc.file_size > MAX_BYTES
+                    ):
+                        raise ValueError
+                    filename = doc.file_name
+                    stream = io.BytesIO()
+                    await message.bot.download(doc, destination=stream, timeout=25)
+                    data = stream.getvalue()
+                    text = (message.caption or "").strip()
+                result, files = await asyncio.to_thread(
+                    process, key, text, lang, filename, data
+                )
+                if any(len(raw) > 20 * 1024 * 1024 for _, raw in files):
+                    raise ValueError
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+        if key == "ai":
+            return await message.answer(tr(lang, "failed"))
+        return await message.answer(tr(lang, "error") + "\n" + prompt(lang, key))
     except Exception:
-        return await message.answer(
-            "Hisoblash bajarilmadi. Ma’lumotni tekshirib qayta urinib ko‘ring."
-        )
+        return await message.answer(tr(lang, "failed"))
     await state.clear()
-    await message.answer(answer)
-    for name, data in files:
-        await message.answer_document(BufferedInputFile(data, filename=name))
+    for i in range(0, len(result), 3500):
+        await message.answer(result[i : i + 3500], reply_markup=menu(lang, group))
+    for filename, raw in files:
+        await message.answer_document(BufferedInputFile(raw, filename=filename))
 
 
-@dp.message(F.location)
-async def handle_location(message: types.Message):
-    lat, lon = message.location.latitude, message.location.longitude
-    await message.answer(
-        f"📍 **Joylashuv:** `{lat:.6f}, {lon:.6f}`", parse_mode="Markdown"
-    )
-
-
-@dp.message(Command("admin"))
-async def admin_panel(message: types.Message):
-    if message.from_user.id not in ADMIN_IDS:
-        await message.answer(
-            f"⛔ Siz admin emassiz. ID: `{message.from_user.id}`", parse_mode="Markdown"
-        )
-        return
-
-    text = f"""👑 **Admin Panel**
-
-- Foydalanuvchilar: {database.get_stats()["total_users"]}
-- AI Ekspert (Claude): {"✅ Yoqilgan (" + CLAUDE_MODEL + ")" if claude_client else "❌ Yoqilmagan"}
-
-"""
-    await message.answer(text, parse_mode="Markdown")
-
-
-@dp.message(Command("broadcast"))
-async def cmd_broadcast(message: types.Message, state: FSMContext):
-    if message.from_user.id not in ADMIN_IDS:
-        return
-    await message.answer(
-        "📢 Xabar yuborish funksiyasi hali qo'shilmagan.", parse_mode="Markdown"
-    )
-
-
-# ==========================================================
-# MAIN
-# ==========================================================
 async def main():
-    print("=" * 50)
-    print("🏛 GeoKadastr Pro (AI Expert Edition)")
-    print("=" * 50)
-    print("✅ Bot ishga tushdi!")
-    print(
-        f"✅ AI Ekspert (Claude): {'Yoqilgan (' + CLAUDE_MODEL + ')' if claude_client else 'Yoqilmagan'}"
-    )
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN topilmadi")
     database.init_db()
-
-    print("=" * 50)
-    await dp.start_polling(bot)
+    await dp.start_polling(Bot(token=BOT_TOKEN))
 
 
 if __name__ == "__main__":

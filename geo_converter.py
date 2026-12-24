@@ -97,10 +97,11 @@ def to_wgs84_features(
 
 
 def parse_dxf_bytes(data: bytes) -> list[dict[str, Any]]:
-    with tempfile.NamedTemporaryFile(suffix=".dxf", delete=True) as tmp:
-        tmp.write(data)
-        tmp.flush()
-        doc = ezdxf.readfile(tmp.name)
+    with tempfile.TemporaryDirectory() as folder:
+        source=os.path.join(folder,"source.dxf")
+        with open(source,"wb") as tmp:
+            tmp.write(data)
+        doc = ezdxf.readfile(source)
 
     msp = doc.modelspace()
     features: list[dict[str, Any]] = []
