@@ -5,8 +5,10 @@ import re
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from aiogram import Bot, Dispatcher, F, types
+from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.memory import SimpleEventIsolation
 from aiogram.types import (
@@ -157,18 +159,25 @@ async def handle(message: types.Message, state: FSMContext):
     lang = user["lang"] if user["lang"] in LANGS else "uz"
     text = (message.text or "").strip()
     saved = await state.get_data()
+    command, _, payload = text.partition(" ")
+    challenge = (
+        payload[3:]
+        if command.split("@")[0] == "/start"
+        and re.fullmatch(r"gp_[A-Za-z0-9_-]{16}", payload)
+        else ""
+    )
     action = (
         {
-            "start": "home",
+            "start": "game" if challenge or payload == "gp" else "home",
             "cancel": "home",
             "menu": "home",
             "ask": "ai",
             "game": "game",
-            "detektiv": "game",
+            "poyga": "game",
             "lang": "language",
             "admin": "admin",
             "broadcast": "broadcast",
-        }.get(text[1:].split("@")[0])
+        }.get(command[1:].split("@")[0])
         if text.startswith("/")
         else None
     )
@@ -217,8 +226,23 @@ async def handle(message: types.Message, state: FSMContext):
         if action == "game":
             if not GAME_APP_URL.startswith("https://"):
                 return await message.answer(tr(lang, "off"))
+            url = urlsplit(GAME_APP_URL)
+            params = dict(parse_qsl(url.query))
+            params.pop("duel", None)
+            if challenge:
+                params["duel"] = challenge
+            try:
+                username = (await message.bot.me()).username
+                if username:
+                    params["bot"] = username
+            except TelegramAPIError:
+                pass  # Solo play remains available while getMe is unavailable.
+            params["v"] = "gp1"
             button = InlineKeyboardButton(
-                text=tr(lang, "open"), web_app=WebAppInfo(url=GAME_APP_URL)
+                text=tr(lang, "open"),
+                web_app=WebAppInfo(
+                    url=urlunsplit(url._replace(query=urlencode(params)))
+                ),
             )
             return await message.answer(
                 name(lang, "game"),

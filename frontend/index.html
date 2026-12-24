@@ -1,427 +1,159 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="uz">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Kadastr Detektivi: Geometrik duel</title>
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css" />
-  <style>
-    :root {
-      --bg: #0a192f;
-      --card: #112240;
-      --text: #e6f1ff;
-      --muted: #8892b0;
-      --accent: #00e5ff;
-      --gold: #ffd166;
-      --border: #233554;
-    }
-    body.light {
-      --bg: #f4f7fb;
-      --card: #ffffff;
-      --text: #0f172a;
-      --muted: #475569;
-      --accent: #0284c7;
-      --gold: #d97706;
-      --border: #cbd5e1;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: system-ui, -apple-system, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      padding: 12px;
-    }
-    .app { max-width: 780px; margin: 0 auto; }
-    .top-bar {
-      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-      gap: 8px; background: var(--card); border: 1px solid var(--border);
-      padding: 10px 14px; border-radius: 12px; margin-bottom: 10px;
-    }
-    .badge {
-      background: rgba(0, 229, 255, 0.12); border: 1px solid var(--accent);
-      color: var(--accent); padding: 4px 10px; border-radius: 999px; font-size: 13px; font-weight: 600;
-    }
-    .tabs { display: flex; gap: 8px; margin-bottom: 10px; }
-    .tab-btn {
-      flex: 1; padding: 10px; border-radius: 10px; border: 1px solid var(--border);
-      background: var(--card); color: var(--text); font-weight: 600; cursor: pointer;
-    }
-    .tab-btn.active { background: var(--accent); color: #061220; border-color: var(--accent); }
-    .map-wrap { position: relative; margin-bottom: 10px; }
-    #map { height: 340px; width: 100%; border-radius: 12px; border: 1px solid var(--border); background: #0d1f3c; }
-    .zoom-pill {
-      position: absolute; bottom: 28px; left: 10px; z-index: 600;
-      background: rgba(10, 25, 47, 0.9); color: #e6f1ff; border: 1px solid var(--accent);
-      padding: 4px 9px; border-radius: 6px; font-size: 12px; pointer-events: none;
-    }
-    .card {
-      background: var(--card); border: 1px solid var(--border);
-      border-radius: 12px; padding: 14px; margin-bottom: 10px;
-    }
-    .story { line-height: 1.5; margin: 0 0 10px 0; }
-    .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-    button, select, input {
-      padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border);
-      background: var(--bg); color: var(--text); font-size: 14px;
-    }
-    button.primary { background: var(--accent); color: #061220; font-weight: 700; border: none; cursor: pointer; }
-    button.gold { background: var(--gold); color: #111827; font-weight: 700; border: none; cursor: pointer; }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    .result-box { margin-top: 10px; padding: 10px; border-radius: 8px; background: rgba(0, 229, 255, 0.08); font-size: 14px; }
-    table { width: 100%; border-collapse: collapse; font-size: 14px; }
-    th, td { padding: 8px; border-bottom: 1px solid var(--border); text-align: left; }
-  </style>
-</head>
-<body>
-<div class="app">
-  <div class="top-bar">
-    <div>
-      <strong>Kadastr Detektivi</strong>
-      <span id="rankBadge" class="badge">Stajyor</span>
-    </div>
-    <div>
-      <span>Raund: <strong id="scoreVal">0</strong></span>
-      <button onclick="cycleBasemap()">Xarita: <span id="basemapLabel">Esri World</span></button>
-      <button onclick="toggleTheme()">Mavzu</button>
-      <button onclick="loadCase('daily')">Kunlik</button>
-      <button onclick="loadCase('practice')">Mashq</button>
-    </div>
-  </div>
-
-  <div id="error" role="alert"></div>
-  <div class="tabs">
-    <button id="tabInvestigate" class="tab-btn active" onclick="switchTab('investigate')">1. Tergov</button>
-    <button id="tabDuel" class="tab-btn" onclick="switchTab('duel')">2. Duel</button>
-    <button id="tabBoard" class="tab-btn" onclick="switchTab('board')">Reyting</button>
-  </div>
-
-  <div class="map-wrap">
-    <div id="map"></div>
-    <div id="zoomBadge" class="zoom-pill">Zoom: 21 (~2 m)</div>
-  </div>
-
-  <!-- 1-BOSQICH: TERGOV -->
-  <div id="panelInvestigate" class="card">
-    <p id="storyText" class="story">Yuklanmoqda...</p>
-    <div><strong>Dalillar (ochilmagan har bir dalil uchun +30 ball):</strong></div>
-    <div id="cluesButtons" class="row"></div>
-
-    <div class="row" style="margin-top: 14px;">
-      <label>Kim haq?
-        <select id="winnerSelect">
-          <option value="A">A uchastka egasi</option>
-          <option value="B">B uchastka egasi</option>
-          <option value="BOTH_WRONG">Ikkalasi ham nohaq</option>
-        </select>
-      </label>
-      <label>Tortishuv maydoni (m²):
-        <input id="areaInput" type="number" step="0.1" value="50" style="width: 110px;" />
-      </label>
-      <button class="primary" onclick="submitVerdict()">Hukm chiqarish</button>
-    </div>
-    <div id="verdictResult" class="result-box" style="display:none;"></div>
-  </div>
-
-  <!-- 2-BOSQICH: DUEL -->
-  <div id="panelDuel" class="card" style="display:none;">
-    <p style="margin-top:0;">Xaritada yangi chegara ko'pburchagini chizing (chapdagi chizish asbobi bilan).</p>
-    <div class="row">
-      <label>Uchastka:
-        <select id="duelParcel">
-          <option value="A">A uchastka</option>
-          <option value="B">B uchastka</option>
-        </select>
-      </label>
-      <label>Rejim:
-        <select id="duelMode">
-          <option value="clean">Toza chiz (+200)</option>
-          <option value="trick">Aldab ko'r (+400)</option>
-        </select>
-      </label>
-      <button class="primary" onclick="checkDuel()">Tekshirish</button>
-      <button class="gold" onclick="saveAndShare()">Ballni saqlash va ulashish</button>
-    </div>
-    <div id="duelResult" class="result-box" style="display:none;"></div>
-  </div>
-
-  <!-- REYTING -->
-  <div id="panelBoard" class="card" style="display:none;">
-    <h3 style="margin-top:0;">Detektivlar reytingi</h3>
-    <table>
-      <thead>
-        <tr><th>#</th><th>Ishtirokchi</th><th>Daraja</th><th>Streak</th><th>Ball</th></tr>
-      </thead>
-      <tbody id="boardBody"></tbody>
-    </table>
-  </div>
-</div>
-
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
-<script>
-  const API_BASE = "";
-  const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
-  if (tg) { tg.expand(); }
-
-  let currentCase = null;
-  const byId = id => document.getElementById(id);
-  async function api(path, body) {
-    if (!tg?.initData) throw new Error("O‘yinni Telegram bot orqali oching.");
-    const res = await fetch(API_BASE + "/game/" + path, {
-      method: body ? "POST" : "GET",
-      headers: {"Content-Type":"application/json","X-Telegram-Init-Data":tg.initData},
-      body: body && JSON.stringify(body)
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Ma’lumotni tekshiring.");
-    return data;
-  }
-  window.addEventListener("unhandledrejection", event => {
-    event.preventDefault();
-    byId("error").textContent = event.reason?.message || "Ulanish xatosi";
-  });
-  function show(id, text) {
-    byId("error").textContent = "";
-    byId(id).style.display = "block";
-    byId(id).textContent = text;
-  }
-  let generation=0;
-  let unlockedClues = [];
-  let drawnLayer = null;
-
-  const TARGET_ZOOM_2M = 21;
-
-  const map = L.map("map", {
-    maxZoom: 22,
-    minZoom: 3,
-  }).setView([38.92, 66.77], TARGET_ZOOM_2M);
-
-  const zoomBadge = document.getElementById("zoomBadge");
-  function approxMetersPerPx(lat, z) {
-    return (156543.03392 * Math.cos((lat * Math.PI) / 180)) / Math.pow(2, z);
-  }
-  function updateZoomLabel() {
-    const z = map.getZoom();
-    const mpp = approxMetersPerPx(map.getCenter().lat, z);
-    const labelM = mpp >= 1 ? `~${mpp.toFixed(1)} m` : `~${(mpp * 100).toFixed(0)} sm`;
-    zoomBadge.textContent = `Zoom: ${z} (${labelM}/px)`;
-  }
-
-  // zoom 18-22 da ham aniq kadastr to'ri ko'rinishi uchun
-  map.createPane("cadastreGridPane");
-  map.getPane("cadastreGridPane").style.zIndex = 350;
-  map.getPane("cadastreGridPane").style.pointerEvents = "none";
-
-  const Grid=L.GridLayer.extend({createTile(coords){return this.options.render(coords);}});
-  const cadastreOverlayGrid = new Grid({
-    pane: "cadastreGridPane",
-    maxZoom: 22,
-    render: function (coords) {
-      const tile = document.createElement("div");
-      if (coords.z >= 18) {
-        tile.style.border = "1px solid rgba(0, 229, 255, 0.22)";
-        tile.style.boxShadow = "inset 0 0 0 1px rgba(255, 209, 102, 0.08)";
-        tile.style.fontSize = "10px";
-        tile.style.padding = "2px 4px";
-        tile.style.color = "rgba(230, 241, 255, 0.75)";
-        tile.textContent = `Z${coords.z}`;
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#091a30" />
+    <title>GeoPoyga 3D · Toshkent</title>
+    <link rel="stylesheet" href="/game/race.css?v=1" />
+    <script>
+      if (/tgWebAppData/.test(location.hash)) {
+        const sdk = document.createElement("script");
+        sdk.src = "https://telegram.org/js/telegram-web-app.js";
+        document.head.appendChild(sdk);
       }
-      return tile;
-    },
-  }).addTo(map);
-
-  const gridBaseLayer = new Grid({
-    maxZoom: 22,
-    render: function (coords) {
-      const tile = document.createElement("div");
-      tile.style.border = "1px dashed rgba(0, 229, 255, 0.3)";
-      tile.style.fontSize = "10px";
-      tile.style.padding = "3px";
-      tile.style.color = "rgba(136, 146, 176, 0.8)";
-      tile.textContent = `z${coords.z}`;
-      return tile;
-    },
-  });
-
-  // Esri World: 17-zoomgacha tayl olib, 18-22 da rasmni kattalashtirib beradi
-  const esriLayer = L.tileLayer(
-    "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-    { maxZoom: 22, maxNativeZoom: 17, attribution: "Esri World Imagery" }
-  );
-
-  const osmLayer = L.tileLayer(
-    "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-    { maxZoom: 22, maxNativeZoom: 19, attribution: "OSM" }
-  );
-
-  const BASEMAPS = [
-    { name: "Esri World", layer: esriLayer },
-    { name: "OSM", layer: osmLayer },
-    { name: "Toza fon", layer: gridBaseLayer },
-  ];
-
-  let basemapIdx = 0;
-  let activeBasemap = BASEMAPS[0].layer.addTo(map);
-  updateZoomLabel();
-
-  map.on("zoomend moveend", updateZoomLabel);
-
-  function cycleBasemap() {
-    map.removeLayer(activeBasemap);
-    basemapIdx = (basemapIdx + 1) % BASEMAPS.length;
-    const next = BASEMAPS[basemapIdx];
-    activeBasemap = next.layer.addTo(map);
-    document.getElementById("basemapLabel").textContent = next.name;
-    updateZoomLabel();
-  }
-
-  const parcelLayer = L.geoJSON(null, {
-    style: (f) => ({
-      color: f.properties.parcel === "A" ? "#00e5ff" : "#ffd166",
-      weight: 2,
-      fillOpacity: 0.25,
-    }),
-    onEachFeature: (f, layer) => layer.bindPopup(f.properties.label || ""),
-  }).addTo(map);
-
-  const extraLayer = L.geoJSON(null, {
-    style: { color: "#ff4d6d", weight: 2, dashArray: "5,5", fillOpacity: 0.15 },
-  }).addTo(map);
-
-  const drawnItems = new L.FeatureGroup().addTo(map);
-  const drawControl = new L.Control.Draw({
-    draw: { polygon: true, polyline: false, rectangle: true, circle: false, marker: false, circlemarker: false },
-    edit: { featureGroup: drawnItems, remove: true },
-  });
-  map.addControl(drawControl);
-
-  map.on(L.Draw.Event.CREATED, (e) => {
-    drawnItems.clearLayers();
-    drawnLayer = e.layer;
-    drawnItems.addLayer(drawnLayer);
-  });
-
-  function toggleTheme() {
-    document.body.classList.toggle("light");
-  }
-
-  function switchTab(tab) {
-    ["investigate", "duel", "board"].forEach((t) => {
-      document.getElementById("tab" + t.charAt(0).toUpperCase() + t.slice(1)).classList.toggle("active", t === tab);
-    });
-    document.getElementById("panelInvestigate").style.display = tab === "investigate" ? "block" : "none";
-    document.getElementById("panelDuel").style.display = tab === "duel" ? "block" : "none";
-    document.getElementById("panelBoard").style.display = tab === "board" ? "block" : "none";
-    if (tab === "board") loadLeaderboard();
-    setTimeout(() => { map.invalidateSize(); updateZoomLabel(); }, 100);
-  }
-
-  async function loadCase(mode = "daily") {
-    currentCase=null;
-    const seq=++generation;
-    unlockedClues = [];
-    extraLayer.clearLayers();
-    drawnItems.clearLayers();
-    drawnLayer = null;
-    document.getElementById("verdictResult").style.display = "none";
-    document.getElementById("duelResult").style.display = "none";
-
-    const next=await api("case/today?mode="+mode);
-    if(seq!==generation) return;
-    currentCase=next;
-    byId("error").textContent="";
-    byId("scoreVal").textContent=next.points;
-    if(next.state.verdict) renderVerdict(next.state.verdict);
-    if(next.state.saved) byId("rankBadge").textContent=next.state.saved.rank;
-    document.getElementById("storyText").textContent = currentCase.story;
-
-    parcelLayer.clearLayers();
-    parcelLayer.addData(currentCase.geojson);
-    if (parcelLayer.getBounds().isValid()) {
-      map.setView(parcelLayer.getBounds().getCenter(), TARGET_ZOOM_2M);
-    } else {
-      map.setView([38.92, 66.77], TARGET_ZOOM_2M);
-    }
-    setTimeout(() => {
-      map.invalidateSize();
-      map.setZoom(TARGET_ZOOM_2M);
-      updateZoomLabel();
-    }, 120);
-
-    const cluesDiv = document.getElementById("cluesButtons");
-    cluesDiv.innerHTML = "";
-    (currentCase.available_clues || []).forEach((c) => {
-      const btn = document.createElement("button");
-      btn.textContent = `${c.title} (-${c.cost})`;
-      btn.onclick = () => unlockClue(c.id, btn);
-      cluesDiv.appendChild(btn);
-    });
-  }
-
-  async function unlockClue(clueId, btn) {
-    if (unlockedClues.includes(clueId) || !currentCase) return;
-    const active=currentCase;
-    const {data}=await api("clue/unlock",{case_id:active.case_id,clue_id:clueId});
-    if(active!==currentCase) return;
-    unlockedClues.push(clueId);
-    btn.disabled=true;
-    if(data.geojson) extraLayer.addData(data.geojson);
-    const detail=data.geojson ? "" : " A: "+data.parcel_a_doc_m2+" m², B: "+data.parcel_b_doc_m2+" m²";
-    show("verdictResult",data.description+detail);
-  }
-
-  function renderVerdict(r) {
-    show("verdictResult", (r.verdict_correct ? "To‘g‘ri" : "Noto‘g‘ri")+
-      ". Javob: "+r.true_winner+", "+r.true_dispute_area_m2+" m². Ball: "+r.subtotal_score);
-  }
-
-  async function submitVerdict() {
-    const active=currentCase;
-    if(!active) return;
-    const r=await api("verdict",{case_id:active.case_id,winner:byId("winnerSelect").value,
-      estimated_dispute_area_m2:byId("areaInput").valueAsNumber});
-    if(active!==currentCase) return;
-    byId("scoreVal").textContent=r.points;
-    renderVerdict(r);
-  }
-
-  async function checkDuel() {
-    const active=currentCase;
-    if(!active) return;
-    if(!drawnLayer || !drawnItems.hasLayer(drawnLayer)) return alert("Poligon chizing");
-    const r=await api("duel/check",{case_id:active.case_id,target_parcel:byId("duelParcel").value,
-      mode:byId("duelMode").value,geometry:drawnLayer.toGeoJSON(9).geometry});
-    if(active!==currentCase) return;
-    byId("scoreVal").textContent=r.points;
-    show("duelResult",r.explanation);
-  }
-
-  async function saveAndShare() {
-    const active=currentCase;
-    if(!active) return;
-    const saved=await api("score",{case_id:active.case_id});
-    if(active!==currentCase) return;
-    byId("rankBadge").textContent=saved.rank;
-    const msg="Raund: "+saved.score_added+" ball. Jami: "+saved.total_score;
-    show("duelResult",msg);
-    if(tg.isVersionAtLeast("6.7")) tg.openTelegramLink("https://t.me/share/url?url="+encodeURIComponent(location.origin+"/game/app")+"&text="+encodeURIComponent(msg));
-    else if(navigator.clipboard) await navigator.clipboard.writeText(msg);
-  }
-
-  async function loadLeaderboard() {
-    const {items}=await api("leaderboard");
-    const body=byId("boardBody");
-    body.replaceChildren();
-    for(const item of items) {
-      const row=body.insertRow();
-      for(const value of [item.position,item.username,item.rank,item.streak_days,item.total_score])
-        row.insertCell().textContent=value;
-    }
-  }
-  loadCase("daily");
-</script>
-</body>
+    </script>
+  </head>
+  <body>
+    <svg aria-hidden="true" style="display: none" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="play" viewBox="0 0 24 24"><path d="M6 3 21 12 6 21Z" fill="currentColor" /></symbol>
+      <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4" /></symbol>
+      <symbol id="next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" /></symbol>
+      <symbol id="cup" viewBox="0 0 24 24">
+        <path d="M6 4h12v5c0 9-12 9-12 0zM6 6H2c0 4 1 6 5 6m11-6h4c0 4-1 6-5 6m-5 4v4m-5 1h10" />
+      </symbol>
+      <symbol id="help" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="10" />
+        <path d="M9 9a3 3 0 1 1 5 2.2c-2 1-2 2-2 2.8m0 3v.1" />
+      </symbol>
+      <symbol id="compass" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="10" />
+        <path d="m16 7-2 7-6 3 2-7Z" />
+      </symbol>
+      <symbol id="bolt" viewBox="0 0 24 24">
+        <path d="M13 2 4 14h7l-1 8 10-13h-8Z" fill="currentColor" />
+      </symbol>
+      <symbol id="pin" viewBox="0 0 24 24">
+        <path d="M20 10q0 5-8 12Q4 15 4 10a8 8 0 0 1 16 0Z" />
+        <circle cx="12" cy="10" r="2" />
+      </symbol>
+      <symbol id="brake" viewBox="0 0 24 24"><path d="m5 5 7 6 7-6M5 13l7 6 7-6" /></symbol>
+      <symbol id="again" viewBox="0 0 24 24"><path d="M4 9a9 9 0 1 1 0 7M4 4v6h6" /></symbol>
+    </svg>
+    <main id="scene"></main>
+    <div id="vignette"></div>
+    <div id="flash"></div>
+    <section id="loading">
+      <h1>GEO<span>POYGA</span></h1>
+      <div class="loader"></div>
+      <p id="loadText">Toshkent xaritasi yuklanmoqda…</p>
+      <button id="reload" hidden>Qayta yuklash</button>
+    </section>
+    <section id="home" hidden>
+      <header>
+        <div class="tag">
+          <svg><use href="#pin" /></svg>TOSHKENT <b>3D</b>
+        </div>
+        <div class="flex">
+          <button id="rank" aria-label="Reyting">
+            <svg><use href="#cup" /></svg></button
+          ><button id="info" aria-label="Qo‘llanma">
+            <svg><use href="#help" /></svg>
+          </button>
+        </div>
+      </header>
+      <div class="title">
+        <h1>GEO<span>POYGA</span></h1>
+        <div id="titleSub">DRONLAR POYGASI</div>
+      </div>
+      <div class="selection">
+        <div id="duel" hidden></div>
+        <div class="selectrow">
+          <button id="prev" aria-label="Avvalgi yo‘nalish">
+            <svg class="flip"><use href="#next" /></svg>
+          </button>
+          <div class="details">
+            <small id="level"></small>
+            <h2 id="course"></h2>
+          </div>
+          <button id="nextRoute" aria-label="Keyingi yo‘nalish">
+            <svg><use href="#next" /></svg>
+          </button>
+        </div>
+        <div class="stats" id="stats"></div>
+        <div class="actions">
+          <button class="primary" id="start">
+            <svg><use href="#play" /></svg>Poygani boshlash
+          </button>
+          <button id="free">
+            <svg><use href="#compass" /></svg>Erkin parvoz
+          </button>
+        </div>
+        <p id="best"></p>
+      </div>
+    </section>
+    <section id="hud" hidden>
+      <div class="upper">
+        <div id="time" class="glass"></div>
+        <div id="count" class="glass"></div>
+        <button id="pauseBtn" aria-label="Tanaffus">
+          <svg><use href="#pause" /></svg>
+        </button>
+      </div>
+      <div id="destination"></div>
+      <div id="guidance"></div>
+      <canvas id="radar" width="280" height="280" aria-label="Yo‘nalish xaritasi"></canvas>
+      <div id="popup" role="status"></div>
+      <div class="meter">
+        <div id="speed"></div>
+        <div id="tank"><div id="energy"></div></div>
+      </div>
+      <div id="hint"></div>
+      <div id="steer" class="ctrl">
+        <button data-key="left" aria-label="Chapga">
+          <svg class="flip"><use href="#next" /></svg>
+        </button>
+        <button data-key="right" aria-label="O‘ngga">
+          <svg><use href="#next" /></svg>
+        </button>
+      </div>
+      <div id="throttle" class="ctrl">
+        <button data-key="brake" aria-label="Tormoz">
+          <svg><use href="#brake" /></svg>
+        </button>
+        <button data-key="boost" aria-label="Tezlashish">
+          <svg><use href="#bolt" /></svg>
+        </button>
+      </div>
+      <div id="height" hidden>
+        <button data-key="up" aria-label="Balandlashish">+</button
+        ><button data-key="down" aria-label="Pasayish">−</button>
+      </div>
+    </section>
+    <section id="overlay" hidden>
+      <article role="dialog" aria-modal="true" aria-labelledby="heading">
+        <small id="kicker"></small>
+        <h2 id="heading"></h2>
+        <div id="bodyText"></div>
+        <div id="dialogActions"></div>
+      </article>
+    </section>
+    <footer>
+      <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer"
+        >© OpenStreetMap contributors</a
+      ><a
+        href="https://opendatacommons.org/licenses/odbl/1-0/"
+        target="_blank"
+        rel="noopener noreferrer"
+        >ODbL</a
+      ><span id="renderer"></span>
+    </footer>
+    <script defer src="/game/three.js?v=170"></script>
+    <script defer src="/game/physics.js?v=1"></script>
+    <script defer src="/game/city.js?v=1"></script>
+    <script defer src="/game/race.js?v=1"></script>
+  </body>
 </html>

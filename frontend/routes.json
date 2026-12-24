@@ -1,0 +1,59 @@
+[
+  {
+    "name": "Xiyobon",
+    "level": "Oson",
+    "duration": 75,
+    "alt": 96,
+    "radius": 52,
+    "start": [15, 490],
+    "gates": [
+      [5, 58, "Amir Temur xiyoboni"],
+      [-60, -220, "Temuriylar muzeyi"],
+      [-585, -381, "Ijod saroyi"],
+      [-1120, -338, "Mustaqillik maydoni"],
+      [-1623, -418, "Paxtakor stadioni"],
+      [-2520, -480, "Tashkent City bog‘i"]
+    ],
+    "obstacles": []
+  },
+  {
+    "name": "City sprint",
+    "level": "O‘rta",
+    "duration": 88,
+    "alt": 112,
+    "radius": 45,
+    "start": [-3160, -510],
+    "gates": [
+      [-2690, -490, "City bog‘i"],
+      [-2345, -280, "Hilton yonida"],
+      [-2050, 128, "Nest One yonida"],
+      [-1460, 330, "Anhor"],
+      [-705, 274, "Navoiy teatri"],
+      [-235, 408, "Matbuotchilar"],
+      [241, 230, "Anjumanlar saroyi"],
+      [111, -110, "O‘zbekiston mehmonxonasi"]
+    ],
+    "obstacles": [3, 5]
+  },
+  {
+    "name": "Teleminora",
+    "level": "Qiyin",
+    "duration": 112,
+    "alt": 102,
+    "radius": 40,
+    "start": [-335, -125],
+    "gates": [
+      [30, -475, "Amir Temur ko‘chasi"],
+      [424, -780, "Oloy bozori"],
+      [548, -1310, "Yunusobod"],
+      [158, -1840, "Minor"],
+      [-242, -2475, "Anhor bo‘yi"],
+      [75, -3010, "Yapon bog‘i"],
+      [555, -3310, "Akvapark"],
+      [731, -3890, "Xotira xiyoboni"],
+      [276, -4020, "Bo‘zsuv"],
+      [190, -3650, "Teleminora yonida"]
+    ],
+    "obstacles": [2, 4, 6]
+  }
+]

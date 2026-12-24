@@ -1,0 +1,946 @@
+/* GeoPoyga. Coordinates are metres east and south of the local map origin. */
+const City = (() => {
+  const PI = Math.PI,
+    TAU = PI * 2,
+    sin = Math.sin,
+    cos = Math.cos;
+  const canvas = (w, h = w) => {
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    return c;
+  };
+  function rng(seed) {
+    return () => {
+      seed = (1664525 * seed + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+  }
+  const low = () => Math.min(innerWidth, innerHeight) < 600;
+  function terrain(data, size) {
+    const c = canvas(size),
+      g = c.getContext("2d"),
+      random = rng(2026);
+    const [x, z, r, b] = data.bounds;
+    g.scale(size / (r - x), size / (b - z));
+    g.translate(-x, -z);
+    g.fillStyle = "#b2c298";
+    g.fillRect(x, z, r - x, b - z);
+    function trace(p, i = 0, dx = 0, dz = 0) {
+      g.beginPath();
+      g.moveTo(p[i] + dx, p[i + 1] + dz);
+      for (i += 2; i < p.length; i += 2) g.lineTo(p[i] + dx, p[i + 1] + dz);
+    }
+    const trees = [];
+    for (const p of data.parks) {
+      trace(p);
+      g.fillStyle = random() < 0.5 ? "#83ae70" : "#72a970";
+      g.fill();
+      for (let i = 0; i < p.length; i += 4) {
+        trees.push([p[i] + random() * 9, p[i + 1] + random() * 9]);
+      }
+    }
+    for (let i = 0; i < 53000; i++) {
+      g.fillStyle = random() > 0.5 ? "#4c903526" : "#fff3ad33";
+      g.fillRect(x + random() * (r - x), z + random() * (b - z), random() * 35, random() * 24);
+    }
+    g.lineJoin = "round";
+    g.lineCap = "round";
+    for (const p of data.water) {
+      trace(p);
+      g.fillStyle = "#47aebe";
+      g.fill();
+    }
+    for (const p of data.streams) {
+      trace(p, 1);
+      g.lineWidth = p[0];
+      g.strokeStyle = "#469ead";
+      g.stroke();
+    }
+    for (let pass = 0; pass < 3; pass++) {
+      g.setLineDash(pass === 2 ? [7, 6] : []);
+      for (const p of data.roads) {
+        if (pass === 2 && p[0] < 10) continue;
+        trace(p, 1);
+        g.lineWidth = pass === 0 ? p[0] + 3 : pass === 1 ? p[0] : 1.5;
+        g.strokeStyle =
+          pass === 0
+            ? "#ead9c1"
+            : pass === 1
+              ? p[0] <= 3
+                ? "#e9ddc5"
+                : p[0] < 7
+                  ? "#adaea4"
+                  : "#707985"
+              : "#ffedc6";
+        g.stroke();
+        if (pass === 0 && p[0] > 8) {
+          for (let j = 1; j < p.length - 2; j += 2) {
+            let dx = p[j + 2] - p[j],
+              dz = p[j + 3] - p[j + 1],
+              len = Math.hypot(dx, dz);
+            if (len < 8) continue;
+            for (let d = 0; d < len; d += 22) {
+              let offset = (random() < 0.5 ? 1 : -1) * (p[0] * 0.5 + 6);
+              trees.push([
+                p[j] + (d * dx - offset * dz) / len,
+                p[j + 1] + (d * dz + offset * dx) / len,
+              ]);
+            }
+          }
+        }
+      }
+    }
+    g.setLineDash([]);
+    g.fillStyle = "#38506660";
+    for (const p of data.buildings) {
+      const h = Math.min(120, p[0]);
+      trace(p, 2, -0.54 * h, 0.43 * h);
+      g.fill();
+      trace(p, 2, -0.24 * h, 0.21 * h);
+      g.fill();
+    }
+    for (const t of trees) {
+      t.push(3 + random() * 4.6);
+      g.fillStyle = "#30464657";
+      g.beginPath();
+      g.arc(t[0] - 5, t[1] + 4, t[2] + 0.8, 0, TAU);
+      g.fill();
+      g.fillStyle = random() < 0.5 ? "#518751" : "#42855c";
+      g.beginPath();
+      g.arc(t[0], t[1], t[2], 0, TAU);
+      g.fill();
+    }
+    return { map: c, trees };
+  }
+
+  function sky() {
+    const c = canvas(2048, 1024),
+      g = c.getContext("2d"),
+      random = rng(41);
+    const grad = g.createLinearGradient(0, 125, 0, 525);
+    for (const [f, col] of [
+      [0, "#2580ca"],
+      [0.48, "#64b7ed"],
+      [0.8, "#b6e5ff"],
+      [0.97, "#ffefd5"],
+      [1, "#c9dfe5"],
+    ])
+      grad.addColorStop(f, col);
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 2048, 1024);
+    for (let i = 0; i < 80; i++) {
+      let x = random() * 2048,
+        y = 290 + random() * 165;
+      for (let j = 0; j < 9; j++) {
+        g.fillStyle = "#fff9f519";
+        g.beginPath();
+        g.ellipse(
+          x + random() * 80,
+          y + random() * 11,
+          12 + random() * 38,
+          2 + random() * 5,
+          0,
+          0,
+          TAU,
+        );
+        g.fill();
+      }
+    }
+    for (let i = 0; i < 3; i++) {
+      g.beginPath();
+      g.moveTo(0, 525);
+      for (let x = 0; x <= 2048; x++) {
+        let h =
+          11 + 12 * sin(x * 0.021 + i) + 7 * sin(x * 0.082 + i) + 4 * sin(x * 0.21) + random() * 3;
+        g.lineTo(x, 502 + i * 5 - h * (1 - 0.27 * i));
+      }
+      g.lineTo(2048, 556);
+      g.lineTo(0, 556);
+      g.fillStyle = ["#aecadf", "#93b4cd", "#bdd6dd"][i];
+      g.fill();
+    }
+    return c;
+  }
+  function facade() {
+    const c = canvas(128, 64),
+      ctx = c.getContext("2d"),
+      rand = rng(9);
+    ctx.fillStyle = "#fffefa";
+    ctx.fillRect(0, 0, 128, 64);
+    for (let y = 0; y < 64; y += 16) {
+      ctx.fillStyle = "#d6d8dd";
+      ctx.fillRect(0, y + 14, 128, 2);
+      for (let x = 0; x < 128; x += 16) {
+        ctx.fillStyle = rand() > 0.66 ? "#769cb3" : "#52738f";
+        ctx.fillRect(x + 2, y + 2, 12, 10);
+        ctx.fillStyle = "#304963";
+        ctx.fillRect(x + 2, y + 2, 12, 2);
+        ctx.fillStyle = "#cedfe7";
+        ctx.fillRect(x + 8, y + 3, 1, 9);
+        ctx.fillStyle = "#fbebc866";
+        ctx.fillRect(x + 2, y + 10, 12, 2);
+      }
+    }
+    return c;
+  }
+  function init3D(host, data, land) {
+    const renderer = new T.WebGLRenderer({
+      antialias: !low(),
+      alpha: false,
+      powerPreference: "high-performance",
+    });
+    const view = renderer.domElement;
+    let quality = 1,
+      samples = 0,
+      last = 0,
+      total = 0;
+    host.replaceChildren(view);
+    const scene = new T.Scene(),
+      camera = new T.PerspectiveCamera(56, 1, 0.25, 6500);
+    scene.add(camera);
+    scene.fog = new T.Fog(0xbdd6dd, 200, 2060);
+    const sun = new T.DirectionalLight(0xffedd5, 2.15);
+    sun.position.set(110, 170, -84);
+    scene.add(new T.HemisphereLight(0xf4f8ff, 0xb8c0ca, 2.0), sun);
+    function mesh(parent, shape, material, x = 0, y = 0, z = 0) {
+      const m = new T.Mesh(shape, material);
+      m.position.set(x, y, z);
+      parent.add(m);
+      return m;
+    }
+    const plain = (color, args = {}) => new T.MeshBasicMaterial({ color, ...args });
+    const lit = (color, args = {}) => new T.MeshLambertMaterial({ color, ...args });
+    const texture = (c) => {
+      const t = new T.CanvasTexture(c);
+      t.colorSpace = T.SRGBColorSpace;
+      return t;
+    };
+    const skybox = mesh(
+      scene,
+      new T.SphereGeometry(5400, 40, 32),
+      plain(0xffffff, { side: T.BackSide, map: texture(sky()), fog: false, depthWrite: false }),
+    );
+    skybox.renderOrder = -2;
+    const [x0, z0, x1, z1] = data.bounds;
+    const ground = mesh(
+      scene,
+      new T.PlaneGeometry(x1 - x0, z1 - z0),
+      plain(0xffffff, { map: texture(land.map) }),
+      (x0 + x1) / 2,
+      0,
+      (z0 + z1) / 2,
+    );
+    ground.rotation.x = -PI / 2;
+    mesh(scene, new T.PlaneGeometry(11500, 11500), plain(0x9fb9a8), 0, -1, -1200).rotation.x = -PI / 2;
+    const windows = texture(facade());
+    windows.wrapS = windows.wrapT = T.RepeatWrapping;
+    const topSheet = canvas(256),
+      topCtx = topSheet.getContext("2d");
+    topCtx.fillStyle = "#f8faf9";
+    topCtx.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 256; i += 32) {
+      topCtx.fillStyle = "#d9e1e4";
+      topCtx.fillRect(i, 0, 1, 256);
+      topCtx.fillRect(0, i, 256, 1);
+    }
+    for (const [x, z] of [
+      [31, 34],
+      [75, 34],
+      [118, 34],
+      [166, 135],
+    ]) {
+      topCtx.fillStyle = "#91a3ac";
+      topCtx.fillRect(x - 7, z + 6, 25, 25);
+      topCtx.fillStyle = "#d4d6d3";
+      topCtx.fillRect(x, z, 24, 24);
+      topCtx.fillStyle = "#627789";
+      topCtx.beginPath();
+      topCtx.arc(x + 12, z + 12, 8, 0, TAU);
+      topCtx.fill();
+    }
+    const roofMap = texture(topSheet);
+    roofMap.wrapS = roofMap.wrapT = T.RepeatWrapping;
+    const walls = plain(0xffffff, { vertexColors: true, map: windows, side: T.DoubleSide });
+    const roofs = plain(0xffffff, { vertexColors: true, side: T.DoubleSide, map: roofMap });
+    const rand = rng(961);
+    const wallColors = [0xfff2dc, 0xe3d8ca, 0xe9ebee, 0xd3e7ed, 0xe9ddc4, 0xdad1bc];
+    const roofColors = [0xf6f3e2, 0xe3dbcf, 0xbcc9cb, 0xdba38a, 0xe8e1cf, 0xe1e0d6];
+    const cells = new Map(),
+      tiles = [];
+    function cell(x, z) {
+      const i = Math.floor(x / 520),
+        j = Math.floor(z / 520),
+        key = i + ":" + j;
+      if (!cells.has(key)) cells.set(key, { x: i * 520 + 260, z: j * 520 + 260, homes: [], trees: [] });
+      return cells.get(key);
+    }
+    for (const p of data.buildings) cell(p[2], p[3]).homes.push(p);
+    for (const p of land.trees) cell(p[0], p[1]).trees.push(p);
+    const streets = [];
+    for (const p of data.roads) {
+      if (p[0] < 10) continue;
+      for (let j = 1; j < p.length - 3; j += 2) {
+        const dx = p[j + 2] - p[j],
+          dz = p[j + 3] - p[j + 1],
+          d = Math.hypot(dx, dz);
+        if (d > 38) streets.push([p[j], p[j + 1], dx, dz, d, rand(), rand() < 0.5 ? 1 : -1]);
+      }
+    }
+    const traffic = new T.InstancedMesh(new T.BoxGeometry(2, 1.55, 4.9), lit(0xffffff), 650);
+    const lime = new T.Color();
+    traffic.frustumCulled = false;
+    for (let i = 0; i < 650; i++)
+      traffic.setColorAt(
+        i,
+        lime.setHex([0xffffff, 0x28354b, 0xffae1b, 0xf6fafb, 0xf44b20, 0x3977b5][i % 6]),
+      );
+    scene.add(traffic);
+    function trafficTick(x, z, t) {
+      let n = 0;
+      for (const [ax, az, dx, dz, d, f, k] of streets) {
+        if (Math.abs(ax - x) > 620 || Math.abs(az - z) > 620) continue;
+        const p = ((t * 10) / d + f) % 1,
+          u = k === 1 ? p : 1 - p;
+        transform.position.set(
+          ax + u * dx - (2.6 * k * dz) / d,
+          0.96,
+          az + u * dz + (2.6 * k * dx) / d,
+        );
+        transform.rotation.set(0, Math.atan2(dx, dz), 0);
+        transform.scale.set(1, 1, 1);
+        transform.updateMatrix();
+        traffic.setMatrixAt(n++, transform.matrix);
+        if (n >= 650) break;
+      }
+      traffic.count = n;
+      traffic.instanceMatrix.needsUpdate = true;
+    }
+    const treeGeo = new T.IcosahedronGeometry(1, 0),
+      treeMat = lit(0xffffff, { flatShading: true });
+    const transform = new T.Object3D();
+    function form(tile) {
+      const group = new T.Group(),
+        pos = [],
+        idx = [],
+        uv = [],
+        color = [],
+        roof = [],
+        tri = [],
+        rc = [],
+        ruv = [];
+      const tint = new T.Color();
+      for (const p of tile.homes) {
+        const h = p[0],
+          n = p.length / 2 - 1;
+        if (h === 375) continue;
+        const base = roof.length / 3;
+        const vertices = [];
+        const colorIndex = Math.floor(rand() * 6);
+        const top = tint.setHex(h >= 45 ? 0xcfe0e3 : roofColors[colorIndex]);
+        for (let j = 2; j < p.length; j += 2) {
+          vertices.push(new T.Vector2(p[j], p[j + 1]));
+          roof.push(p[j], h, p[j + 1]);
+          ruv.push(p[j] / 38, p[j + 1] / 38);
+          rc.push(top.r, top.g, top.b);
+        }
+        const triangles =
+          n === 4
+            ? [
+                [0, 1, 2],
+                [0, 2, 3],
+              ]
+            : T.ShapeUtils.triangulateShape(vertices, []);
+        for (const f of triangles) tri.push(base + f[0], base + f[1], base + f[2]);
+        const paint = tint.setHex(h >= 45 ? 0x99c4db : wallColors[colorIndex]);
+        let sign = 0;
+        for (let j = 0; j < n; j++) sign += vertices[j].cross(vertices[(j + 1) % n]);
+        for (let j = 0; j < n; j++) {
+          const a = vertices[j],
+            b = vertices[(j + 1) % n],
+            d = a.distanceTo(b) || 1,
+            m = pos.length / 3;
+          const shade = 0.81 + (0.24 * Math.sign(sign) * (0.76 * (b.y - a.y) + 0.64 * (b.x - a.x))) / d;
+          pos.push(a.x, 0, a.y, b.x, 0, b.y, b.x, h, b.y, a.x, h, a.y);
+          idx.push(m, m + 1, m + 2, m, m + 2, m + 3);
+          const w = Math.max(1, Math.round(d / 3.4)) / 8,
+            v = Math.max(1, Math.round(h / 3.4)) / 4;
+          uv.push(0, 0, w, 0, w, v, 0, v);
+          for (let k = 0; k < 4; k++) color.push(paint.r * shade, paint.g * shade, paint.b * shade);
+        }
+      }
+      function batch(xyz, el, rgb, mat, tex) {
+        if (!el.length) return;
+        const geo = new T.BufferGeometry();
+        geo.setAttribute("position", new T.Float32BufferAttribute(xyz, 3));
+        geo.setAttribute("color", new T.Float32BufferAttribute(rgb, 3));
+        if (tex) geo.setAttribute("uv", new T.Float32BufferAttribute(tex, 2));
+        geo.setIndex(el);
+        mesh(group, geo, mat);
+      }
+      batch(pos, idx, color, walls, uv);
+      batch(roof, tri, rc, roofs, ruv);
+      if (tile.trees.length) {
+        const trees = new T.InstancedMesh(treeGeo, treeMat, tile.trees.length);
+        tile.trees.forEach(([x, z, r], i) => {
+          transform.position.set(x, r * 0.95, z);
+          transform.rotation.set(0.1, rand() * TAU, 0.05);
+          transform.scale.set(r, r * 1.24, r);
+          transform.updateMatrix();
+          trees.setMatrixAt(i, transform.matrix);
+          trees.setColorAt(
+            i,
+            tint.setHex([0x5e9546, 0x297b62, 0x568b48, 0x78a84e][Math.floor(rand() * 4)]),
+          );
+        });
+        group.add(trees);
+      }
+      scene.add(group);
+      tile.group = group;
+    }
+    for (const tile of cells.values()) tiles.push(tile);
+    const cube = new T.BoxGeometry(1, 1, 1);
+    const matCache = new Map();
+    function material(c) {
+      if (typeof c !== "number") return c;
+      if (!matCache.has(c)) matCache.set(c, lit(c));
+      return matCache.get(c);
+    }
+    function box(p, c, x, y, z, sx, sy, sz) {
+      const b = mesh(p, cube, material(c), x, y, z);
+      b.scale.set(sx, sy, sz);
+      return b;
+    }
+    function cylinder(p, c, x, y, z, rt, rb, h, n = 20) {
+      return mesh(p, new T.CylinderGeometry(rt, rb, h, n), material(c), x, y, z);
+    }
+    function beam(p, c, a, b, w) {
+      const dir = new T.Vector3(...b).sub(new T.Vector3(...a)),
+        mid = dir
+          .clone()
+          .multiplyScalar(0.5)
+          .add(new T.Vector3(...a));
+      const m = box(p, c, mid.x, mid.y, mid.z, w, dir.length(), w);
+      m.quaternion.setFromUnitVectors(new T.Vector3(0, 1, 0), dir.normalize());
+      return m;
+    }
+    function group(p, x = 0, y = 0, z = 0) {
+      let g = new T.Group();
+      g.position.set(x, y, z);
+      p.add(g);
+      return g;
+    }
+    const ivory = 0xe8e7df,
+      steel = 0x607786,
+      red = 0xe74321;
+    const tower = group(scene, 428, 0, -3775);
+    for (let j = 0; j < 3; j++) {
+      const a = (j * TAU) / 3,
+        leg = group(tower);
+      leg.rotation.y = a;
+      beam(leg, ivory, [0, 1, 56], [0, 104, 6], 8);
+      beam(leg, steel, [0, 46, 34], [0, 64, 5], 3);
+      cylinder(leg, ivory, 0, 4, 56, 8, 11, 8);
+    }
+    cylinder(tower, ivory, 0, 79, 0, 6, 12, 158);
+    for (const [y, top, bottom, h, col] of [
+      [94, 18, 8, 12, steel],
+      [104, 19, 19, 8, ivory],
+      [113, 19, 19, 11, 0x2e6787],
+      [120, 22, 22, 3, ivory],
+      [127, 12, 20, 11, steel],
+      [152, 13, 11, 3, ivory],
+      [173, 8, 10, 6, steel],
+      [208, 4, 6, 68, ivory],
+    ]) {
+      cylinder(tower, col, 0, y, 0, top, bottom, h);
+    }
+    for (let j = 0; j < 10; j++)
+      cylinder(tower, j % 2 ? red : ivory, 0, 248 + j * 13.3, 0, 3 - j * 0.24, 3.24 - j * 0.24, 13.4);
+    const museum = group(scene, -60, 0, -220);
+    cylinder(museum, ivory, 0, 16, 0, 37, 37, 3, 40);
+    cylinder(museum, 0x1c89a6, 0, 20, 0, 23, 24, 7, 36);
+    const dome = mesh(
+      museum,
+      new T.SphereGeometry(23, 32, 12, 0, TAU, 0, PI / 2),
+      lit(0x1eb5c1),
+      0,
+      23,
+      0,
+    );
+    dome.scale.y = 0.72;
+    cylinder(museum, 0xe2ac44, 0, 42, 0, 0.35, 1.1, 7);
+    for (let j = 0; j < 20; j++)
+      cylinder(
+        museum,
+        ivory,
+        Math.cos((j * PI) / 10) * 36,
+        8,
+        Math.sin((j * PI) / 10) * 36,
+        1.3,
+        1.4,
+        16,
+        6,
+      );
+    const palace = group(scene, 243, 40, 239);
+    mesh(palace, new T.SphereGeometry(39, 32, 10, 0, TAU, 0, PI / 2), lit(0xe9f0e5)).scale.y = 0.46;
+    const stadium = group(scene, -1620, 0, -416);
+    cylinder(stadium, ivory, 0, 6, 0, 93, 86, 12, 48).scale.z = 1.29;
+    cylinder(stadium, 0x5787b1, 0, 13, 0, 81, 84, 6, 48).scale.z = 1.3;
+    cylinder(stadium, 0x51a559, 0, 16.3, 0, 69, 68, 2, 48).scale.z = 1.34;
+    for (const k of [-1, 1]) box(stadium, ivory, k * 34, 17.5, 0, 1, 0.2, 104);
+    for (const k of [-1, 0, 1]) box(stadium, ivory, 0, 17.5, k * 52, 69, 0.2, 1);
+    // Openwork screen on the two wings of the Hotel Uzbekistan.
+    const hotel = group(scene, 0, 0, 0);
+    for (const [ax, az, bx, bz] of [
+      [232, 0, 248, 36],
+      [248, 36, 238, 78],
+    ]) {
+      const span = Math.hypot(bx - ax, bz - az),
+        wing = group(hotel, (ax + bx) * 0.5, 0, (az + bz) * 0.5);
+      wing.rotation.y = -Math.atan2(bz - az, bx - ax);
+      for (let i = -4; i <= 4; i++) box(wing, ivory, (i * span) / 9, 37, 0, 0.72, 62, 1.2);
+      for (let j = 0; j < 13; j++) box(wing, 0xeadfbf, 0, 7 + j * 5, 0, span, 0.95, 1.25);
+    }
+    const plane = makeDrone(false),
+      ghost = makeDrone(true);
+    function makeDrone(isGhost) {
+      const ship = group(scene),
+        body = group(ship),
+        rotors = [];
+      const dark = 0x162537,
+        white = isGhost ? 0x33daff : 0xedf2f5,
+        orange = isGhost ? 0x19dafa : 0xff5914;
+      const light = plain(isGhost ? 0x18edff : 0xdfff5a, { fog: false });
+      const glass = lit(0x16334d);
+      const hull = mesh(body, new T.SphereGeometry(1, 20, 12), material(white), 0, 0.02, -0.05);
+      hull.scale.set(0.72, 0.39, 1.25);
+      box(body, dark, 0, -0.2, 0, 1.13, 0.38, 1.64);
+      const shell = mesh(body, new T.SphereGeometry(1, 24, 12), material(orange), 0, 0.19, -0.14);
+      shell.scale.set(0.59, 0.34, 1.16);
+      box(body, dark, 0, 0.5, -0.23, 0.34, 0.064, 0.71);
+      box(body, light, 0, 0.54, 0.01, 0.2, 0.025, 0.085);
+      for (let j = 0; j < 4; j++) box(body, dark, 0, 0.428, 0.42 + j * 0.082, 0.51, 0.03, 0.036);
+      box(body, dark, 0, -0.016, 0.98, 0.85, 0.29, 0.28);
+      box(body, light, 0, -0.02, 1.13, 0.68, 0.085, 0.05);
+      box(body, glass, 0, -0.24, -1.06, 0.78, 0.53, 0.51);
+      cylinder(body, dark, 0, -0.26, -1.36, 0.25, 0.25, 0.22).rotation.x = PI / 2;
+      cylinder(body, 0x2684b6, 0, -0.26, -1.49, 0.174, 0.174, 0.055).rotation.x = PI / 2;
+      for (const a of [-1, 1])
+        for (const b of [-1, 1]) {
+          const x = a * 1.58,
+            z = b * 1.23;
+          beam(body, dark, [0.28 * a, -0.16, 0.3 * b], [x, 0.03, z], 0.29);
+          beam(body, white, [0.37 * a, 0.015, 0.26 * b], [x, 0.15, z], 0.19);
+          cylinder(body, dark, x, 0.02, z, 0.3, 0.21, 0.54);
+          cylinder(body, orange, x, 0.19, z, 0.32, 0.3, 0.21);
+          cylinder(body, light, x, -0.12, z, 0.26, 0.24, 0.09);
+          cylinder(body, dark, x, 0.32, z, 0.21, 0.26, 0.14);
+          const rotor = group(body, x, 0.44, z);
+          cylinder(rotor, white, 0, 0, 0, 0.115, 0.135, 0.16);
+          box(rotor, plain(0x102637, { transparent: true, opacity: 0.68 }), 0, 0, 0, 2.08, 0.04, 0.117);
+          for (const t of [-1, 1]) box(rotor, light, t * 0.96, 0, 0, 0.14, 0.05, 0.126);
+          mesh(
+            rotor,
+            new T.RingGeometry(0.17, 1.04, 40),
+            plain(0xdffbff, { side: T.DoubleSide, transparent: true, opacity: 0.2, depthWrite: false }),
+          ).rotation.x = PI / 2;
+          mesh(
+            rotor,
+            new T.RingGeometry(1.008, 1.04, 40),
+            plain(0xffffff, {
+              side: T.DoubleSide,
+              transparent: true,
+              opacity: 0.54,
+              depthWrite: false,
+            }),
+          ).rotation.x = PI / 2;
+          rotors.push(rotor);
+        }
+      const trails = [];
+      for (const k of [-1, 1]) {
+        const plume = mesh(
+          body,
+          new T.ConeGeometry(0.14, 3, 9),
+          plain(0x56faff, {
+            transparent: true,
+            opacity: 0.78,
+            blending: T.AdditiveBlending,
+            depthWrite: false,
+          }),
+          k * 0.42,
+          -0.18,
+          2.48,
+        );
+        plume.rotation.x = PI / 2;
+        trails.push(plume);
+      }
+      return { ship, body, rotors, trails };
+    }
+    function hoop(color, r, broken = false) {
+      const g = group(scene);
+      for (const [size, opacity] of [
+        [0.083, 1],
+        [0.17, 0.19],
+        [0.25, 0.07],
+      ]) {
+        mesh(
+          g,
+          new T.TorusGeometry(r, r * size, 8, 64),
+          plain(color, { transparent: opacity < 1, opacity, depthWrite: opacity === 1, fog: false }),
+        );
+      }
+      const teeth = group(g);
+      for (let j = 0; j < 12; j++) {
+        const a = (TAU * j) / 12;
+        box(
+          teeth,
+          plain(0xffffff, { fog: false }),
+          cos(a) * r * 1.16,
+          sin(a) * r * 1.16,
+          0,
+          r * 0.15,
+          r * 0.045,
+          r * 0.04,
+        ).rotation.z = a;
+      }
+      if (broken) {
+        for (const a of [-0.785, 0.785]) box(g, plain(color), 0, 0, 0, 3, 50, 3).rotation.z = a;
+      }
+      g.teeth = teeth;
+      return g;
+    }
+    const gate = hoop(0xd6ff22, 1),
+      hazard = hoop(0xff3052, 31, true);
+    const dots = Array.from({ length: 10 }, () =>
+      mesh(scene, new T.OctahedronGeometry(1), plain(0x9cffff, { fog: false })),
+    );
+    let lastTileX = Infinity,
+      lastTileZ = Infinity;
+    function visible(x, z) {
+      if (Math.hypot(x - lastTileX, z - lastTileZ) < 110) return;
+      lastTileX = x;
+      lastTileZ = z;
+      for (const part of [tower, stadium, palace, museum, hotel])
+        part.visible = Math.hypot(part.position.x - x, part.position.z - z) < 2110;
+      for (const tile of tiles) {
+        const inside = Math.hypot(tile.x - x, tile.z - z) < (low() ? 1740 : 2100);
+        if (inside && !tile.group) form(tile);
+        if (tile.group) tile.group.visible = inside;
+      }
+    }
+    function resize() {
+      renderer.setPixelRatio(
+        quality *
+          Math.min(
+            devicePixelRatio || 1,
+            low() ? 1.35 : 1.5,
+            Math.sqrt(1650000 / (innerWidth * innerHeight)),
+          ),
+      );
+      renderer.setSize(innerWidth, innerHeight);
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+    }
+    resize();
+    function drone(d, x, y, z, a, t, roll, scale) {
+      d.ship.position.set(x, y, z);
+      d.ship.rotation.set(0, -a, 0);
+      d.body.rotation.set(-0.09 + sin(t * 2) * 0.026, 0, -roll * 0.34);
+      d.body.position.y = sin(t * 3) * 0.07;
+      d.ship.scale.setScalar(scale);
+      d.rotors.forEach((r, i) => (r.rotation.y = t * (i % 2 ? 1 : -1) * 43));
+    }
+    const over = new T.Vector3();
+    function render(v) {
+      const { state: s, c, menu, t, roll, rival, alt } = v;
+      const wide = camera.aspect > 1;
+      for (const plume of plane.trails) {
+        plume.visible = !menu && s.speed > 60;
+        plume.scale.y = 0.7 + 0.3 * sin(t * 24);
+        plume.position.z = 0.98 + 1.5 * plume.scale.y;
+      }
+      for (const plume of ghost.trails) plume.visible = false;
+      const fov = 56 + (menu ? 0 : Math.max(0, s.speed - 55) * 0.22);
+      if (Math.abs(camera.fov - fov) > 0.04) {
+        camera.fov = fov;
+        camera.updateProjectionMatrix();
+      }
+      const now = performance.now();
+      if (last && now - last < 1200 && quality > 0.64) {
+        total += now - last;
+        samples++;
+        if (samples >= 18) {
+          if (total / samples > 55) {
+            quality *= 0.78;
+            resize();
+          }
+          samples = 0;
+          total = 0;
+        }
+      }
+      last = now;
+      gate.visible = hazard.visible = ghost.ship.visible = false;
+      for (const d of dots) d.visible = false;
+      if (menu) {
+        const a = sin(t * 0.1) * 0.18 - 0.1;
+        camera.position.set(428 + sin(a) * 780, 285 + 10 * cos(t * 0.28), -3775 + cos(a) * 780);
+        camera.lookAt(wide ? 430 : 511, wide ? 112 : 113, -3775);
+        camera.updateMatrixWorld();
+        const k = wide ? 0.46 : 0.09;
+        over.set(k * camera.aspect * 5.317, wide ? 0.02 : 0.16, -10).applyMatrix4(camera.matrixWorld);
+        drone(
+          plane,
+          over.x,
+          over.y + 0.09 * sin(t * 2),
+          over.z,
+          2.48 + sin(t * 0.59) * 0.17,
+          t,
+          0.3 * cos(t),
+          wide ? Math.min(1.31, camera.aspect * 0.72) : Math.min(1.14, camera.aspect * 1.35),
+        );
+        plane.ship.quaternion.copy(camera.quaternion);
+        plane.ship.rotateY(-2.63 + sin(t * 0.45) * 0.19);
+        plane.ship.rotateX(-0.49);
+        plane.body.rotation.x = 0.018 * sin(t * 1.4);
+      } else {
+        const dx = sin(s.yaw),
+          dz = -cos(s.yaw),
+          y = alt + sin(t * 2) * 0.45;
+        drone(plane, s.x, y, s.z, s.yaw, t, roll, wide ? 1.48 : 1.15);
+        camera.position.set(s.x - dx * 24, y + 12, s.z - dz * 24);
+        camera.rotation.order = "YXZ";
+        camera.rotation.set(-0.25, -s.yaw, -roll * 0.04, "YXZ");
+        if (rival && Math.hypot(s.x - rival.x, s.z - rival.z) > 6) {
+          ghost.ship.visible = true;
+          drone(ghost, rival.x, alt, rival.z, rival.yaw, t, 0, 1.3);
+        }
+        if (!v.free && s.gate < c.gates.length) {
+          const [gx, gz] = c.gates[s.gate],
+            distance = Math.hypot(gx - s.x, gz - s.z);
+          gate.visible = true;
+          gate.position.set(gx, alt, gz);
+          gate.rotation.y = Math.atan2(s.x - gx, s.z - gz);
+          gate.scale.setScalar(c.radius);
+          gate.teeth.rotation.z = t * 0.46;
+          if (c.obstacles.includes(s.gate) && s.hit !== s.gate) {
+            const [px, pz] = c.gates[s.gate - 1];
+            hazard.visible = true;
+            hazard.position.set((px + gx) / 2, alt, (pz + gz) / 2);
+            hazard.rotation.y = gate.rotation.y;
+            hazard.teeth.rotation.z = -t;
+          }
+          for (let j = 0; j < dots.length; j++) {
+            const u = (j + 1) / 11,
+              d = dots[j];
+            d.visible = distance * u > 28 && distance * (1 - u) > c.radius;
+            d.position.set(s.x + (gx - s.x) * u, alt - 4 + sin(t * 4 - j) * 1.5, s.z + (gz - s.z) * u);
+            d.scale.setScalar(1.25 + 0.46 * sin(t * 6 - j));
+          }
+        }
+      }
+      skybox.position.copy(camera.position);
+      visible(camera.position.x, camera.position.z);
+      trafficTick(camera.position.x, camera.position.z, t);
+      renderer.render(scene, camera);
+    }
+    return { render, resize, view };
+  }
+  // Software projection for Telegram WebViews without WebGL2.
+  function initLite(host, data, land) {
+    const view = canvas(1),
+      g = view.getContext("2d");
+    host.replaceChildren(view);
+    const [x0, z0, x1, z1] = data.bounds;
+    function resize() {
+      view.width = innerWidth;
+      view.height = innerHeight;
+    }
+    resize();
+    const homes = data.buildings.slice().sort((p, q) => p[3] - q[3]);
+    function render({ state: s, c, menu, t, alt, free, rival }) {
+      const w = view.width,
+        h = view.height,
+        wide = w > h;
+      const x = menu ? 428 : s.x,
+        z = menu ? -3760 : s.z,
+        a = menu ? 0.4 + sin(t * 0.1) * 0.2 : s.yaw;
+      const scale = menu ? 1 : (Math.min(w / 500, h / 730) * 100) / alt;
+      const cx = w * (menu && wide ? 0.66 : 0.5),
+        cy = h * (menu ? 0.52 : 0.78),
+        pitch = 0.68;
+      const rx = (u, v) => cx + scale * ((u - x) * cos(a) + (v - z) * sin(a));
+      const ry = (u, v) => cy + pitch * scale * ((v - z) * cos(a) - (u - x) * sin(a));
+      g.fillStyle = "#93af9a";
+      g.fillRect(0, 0, w, h);
+      g.save();
+      g.translate(cx, cy);
+      g.scale(scale, scale * pitch);
+      g.rotate(-a);
+      g.drawImage(land.map, x0 - x, z0 - z, x1 - x0, z1 - z0);
+      g.restore();
+      for (const p of homes) {
+        const xx = rx(p[2], p[3]),
+          zz = ry(p[2], p[3]);
+        if (xx < -120 || xx > w + 120 || zz < -110 || zz > h + 220) continue;
+        const high = Math.min(150, p[0]) * 0.55 * scale;
+        for (const pass of [0, 1]) {
+          g.beginPath();
+          for (let j = 2; j < p.length; j += 2)
+            g.lineTo(rx(p[j], p[j + 1]), ry(p[j], p[j + 1]) - high * pass);
+          g.closePath();
+          g.fillStyle = pass ? "#ece6cd" : "#586e78";
+          g.fill();
+          if (!pass) {
+            g.lineWidth = Math.min(20, high);
+            g.strokeStyle = "#72838a";
+            g.stroke();
+          }
+        }
+      }
+      if (!menu && !free && s.gate < c.gates.length) {
+        const [u, v] = c.gates[s.gate];
+        g.setLineDash([6, 10]);
+        g.strokeStyle = "#eeff9c";
+        g.lineWidth = 3;
+        g.beginPath();
+        g.moveTo(cx, cy);
+        g.lineTo(rx(u, v), ry(u, v));
+        g.stroke();
+        g.setLineDash([]);
+        function ring(px, pz, r, color) {
+          g.beginPath();
+          g.ellipse(rx(px, pz), ry(px, pz), r * scale, r * scale * pitch, 0, 0, TAU);
+          g.fillStyle = color + "55";
+          g.fill();
+          g.lineWidth = 6;
+          g.strokeStyle = color;
+          g.stroke();
+        }
+        ring(u, v, c.radius, "#deff41");
+        if (c.obstacles.includes(s.gate) && s.hit !== s.gate) {
+          const prev = c.gates[s.gate - 1];
+          ring((u + prev[0]) / 2, (v + prev[1]) / 2, 31, "#ff2945");
+        }
+      }
+      if (rival) {
+        g.fillStyle = "#24cbff";
+        g.beginPath();
+        g.arc(rx(rival.x, rival.z), ry(rival.x, rival.z), 11, 0, TAU);
+        g.fill();
+      }
+      g.save();
+      g.translate(cx, cy + sin(t * 2) * 3);
+      g.scale(menu ? Math.min(3, w / 160) : 0.68, menu ? Math.min(2.4, w / 210) : 0.68);
+      if (menu) g.rotate(-0.28);
+      for (let ax of [-42, 42])
+        for (let az of [-32, 32]) {
+          g.strokeStyle = "#102239";
+          g.lineWidth = 9;
+          g.beginPath();
+          g.moveTo(0, 0);
+          g.lineTo(ax, az);
+          g.stroke();
+          g.fillStyle = "#102239ad";
+          g.beginPath();
+          g.arc(ax, az, 23, 0, TAU);
+          g.fill();
+          g.strokeStyle = "#f1fcff";
+          g.lineWidth = 2;
+          g.stroke();
+          g.save();
+          g.translate(ax, az);
+          g.rotate(t * 23);
+          g.fillStyle = "#edf4ff";
+          g.fillRect(-21, -2, 42, 4);
+          g.fillStyle = "#fc6524";
+          g.beginPath();
+          g.arc(0, 0, 6, 0, TAU);
+          g.fill();
+          g.restore();
+        }
+      g.fillStyle = "#081a2a";
+      g.beginPath();
+      g.ellipse(0, 2, 18, 37, 0, 0, TAU);
+      g.fill();
+      g.fillStyle = "#ff6828";
+      g.beginPath();
+      g.ellipse(0, 0, 15, 31, 0, 0, TAU);
+      g.fill();
+      g.fillStyle = "#182535";
+      g.fillRect(-10, -24, 20, 14);
+      g.fillStyle = "#c8ff47";
+      g.fillRect(-10, 20, 20, 4);
+      g.restore();
+    }
+    return { render, resize, view, lite: true };
+  }
+
+  function create(host, data) {
+    const land = terrain(data, low() ? 2560 : 3584);
+    const minimap = canvas(1050),
+      ctx = minimap.getContext("2d");
+    ctx.fillStyle = "#0b2431";
+    ctx.fillRect(0, 0, 1050, 1050);
+    const [x, z, r, b] = data.bounds;
+    ctx.scale(1050 / (r - x), 1050 / (b - z));
+    ctx.translate(-x, -z);
+    for (const [items, color] of [
+      [data.parks, "#165245"],
+      [data.water, "#1e7aab"],
+    ]) {
+      ctx.fillStyle = color;
+      for (const p of items) {
+        ctx.beginPath();
+        for (let i = 0; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]);
+        ctx.fill();
+      }
+    }
+    for (const [items, color] of [
+      [data.roads, "#4e687a"],
+      [data.streams, "#229ade"],
+    ]) {
+      ctx.strokeStyle = color;
+      for (const p of items) {
+        if (p[0] < 5) continue;
+        ctx.beginPath();
+        ctx.lineWidth = p[0];
+        for (let i = 1; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]);
+        ctx.stroke();
+      }
+    }
+    const high = data.buildings
+      .filter((p) => p[0] > 74)
+      .map((p) => {
+        let ax = Infinity,
+          az = Infinity,
+          bx = -Infinity,
+          bz = -Infinity;
+        for (let j = 2; j < p.length; j += 2) {
+          ax = Math.min(p[j], ax);
+          bx = Math.max(p[j], bx);
+          az = Math.min(p[j + 1], az);
+          bz = Math.max(p[j + 1], bz);
+        }
+        return [p[0], ax, bx, az, bz];
+      });
+    function safeAltitude(s, alt) {
+      for (const [h, x0, x1, z0, z1] of high) {
+        const d = Math.hypot(Math.max(0, x0 - s.x, s.x - x1), Math.max(0, z0 - s.z, s.z - z1));
+        if (d < 100 && alt < h + 15)
+          alt = Math.max(alt, h + 15 - Math.max(0, d - 36) * (h < 250 ? 2.3 : 5.3));
+      }
+      return alt;
+    }
+    const extras = { minimap, bounds: data.bounds, safeAltitude };
+    if (typeof T !== "undefined" && typeof WebGL2RenderingContext !== "undefined") {
+      try {
+        return { ...init3D(host, data, land), ...extras };
+      } catch (e) {
+        console.warn("WebGL2", e.message);
+      }
+    }
+    return { ...initLite(host, data, land), ...extras };
+  }
+  return { create };
+})();

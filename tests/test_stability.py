@@ -1,17 +1,21 @@
+import hmac
 import io
+import json
 import time
 import zipfile
-import json
-import hmac
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlencode
+
 import pytest
 from fastapi.testclient import TestClient
+from test_game_engine import drive
+
 import config
 import database
-import materials_db
 import geo_utils
-from game_api import db, auth, main
+import materials_db
+from game_api import auth, db, main
+from game_engine.race import COURSES
 from safe_files import check_archive
 
 
@@ -38,46 +42,73 @@ def signed(uid=11, age=0):
     return {"X-Telegram-Init-Data": urlencode(fields)}
 
 
+def test_game_files(client):
+    html = client.get("/game/app")
+    assert html.status_code == 200 and "GeoPoyga" in html.text
+    for path in main.ASSETS:
+        assert client.get("/game/" + path).status_code == 200
+    city = client.get("/game/tashkent.json").json()
+    assert len(city["buildings"]) > 10000 and len(city["roads"]) > 5000
+    assert client.get("/game/case/today").status_code == 404
+    assert client.post("/game/verdict", json={}).status_code == 405
+
+
 def test_auth(client):
-    assert client.get("/game/app").status_code == 200
     for headers in [
         {},
         signed(age=7200),
         {"X-Dev-User-Id": "1"},
         {"X-Telegram-Init-Data": "hash=invalid"},
     ]:
-        assert client.get("/game/case/today", headers=headers).status_code == 401
-
-
-@pytest.mark.parametrize("mode", ["daily", "practice"])
-def test_round(client, mode):
-    client.headers.update(signed())
-    case = client.get("/game/case/today?mode=" + mode).json()
-    ref = {"case_id": case["case_id"]}
-    assert client.post("/game/score", json=ref).status_code == 409
-    clue = client.post(
-        "/game/clue/unlock", json=dict(**ref, clue_id="old_boundary")
-    ).json()
-    geometry = clue["data"]["geojson"]["features"][0]["geometry"]
-    result = client.post("/game/duel/check", json=dict(**ref, geometry=geometry)).json()
-    assert result["passed"] and result["points"] == 200
-    assert (
-        client.post("/game/duel/check", json=dict(**ref, geometry={})).status_code
-        == 422
-    )
-    guess = dict(**ref, winner="A", estimated_dispute_area_m2=0)
-    v = client.post("/game/verdict", json=guess).json()
-    assert v["points_breakdown"]["unused_clues_bonus"] == 60
-    assert v == client.post("/game/verdict", json=guess).json()
-    assert client.post("/game/score", json=dict(**ref, score=100)).status_code == 422
-    assert client.post("/game/score", json=ref, headers=signed(22)).status_code == 404
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        results = list(
-            pool.map(lambda _: client.post("/game/score", json=ref).json(), range(4))
+        assert (
+            client.get("/game/api/board?course=0", headers=headers).status_code == 401
         )
-    assert all(r == results[0] for r in results)
-    assert results[0]["total_score"] == round(v["points"] * 1.1)
-    assert db.get_leaderboard()[0]["games_played"] == 1
+        assert (
+            client.post(
+                "/game/api/finish", json={"course": 0, "controls": "1"}, headers=headers
+            ).status_code
+            == 401
+        )
+
+
+@pytest.mark.parametrize("route", range(len(COURSES)))
+def test_ranked_flight(client, route):
+    client.headers.update(signed())
+    fast, ticks = drive(COURSES[route])
+    slow, _ = drive(COURSES[route], 1)
+    endpoint = "/game/api/finish"
+    data = {"course": route, "controls": fast}
+    assert client.post(endpoint, json={**data, "ticks": 1}).status_code == 422
+    assert client.post(endpoint, json={**data, "course": -1}).status_code == 422
+    assert client.post(endpoint, json={**data, "controls": "4"}).status_code == 422
+    assert (
+        client.post(endpoint, json={**data, "controls": "1" * 9100}).status_code == 413
+    )
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(
+            pool.map(lambda _: client.post(endpoint, json=data).json(), range(3))
+        )
+    assert results[0] == results[1] == results[2]
+    assert results[0]["ticks"] == ticks
+    assert client.post(endpoint, json={**data, "controls": slow}).json() == results[0]
+    code = results[0]["share"]
+    assert len(code) == 16
+    challenge = client.get(
+        "/game/api/challenge?code=" + code, headers=signed(30)
+    ).json()
+    assert challenge == {
+        "display": "test",
+        "course": route,
+        "ticks": ticks,
+        "controls": fast,
+    }
+    client.post(endpoint, json={**data, "controls": slow}, headers=signed(30))
+    board = client.get("/game/api/board?course=" + str(route)).json()["items"]
+    assert len(board) == 2 and board[0] == {"display": "test", "ticks": ticks}
+    assert client.get("/game/api/board?course=" + str((route + 1) % 3)).json() == {
+        "items": []
+    }
+    assert client.get("/game/api/challenge?code=" + "z" * 16).status_code == 404
 
 
 def test_atomic_limit(monkeypatch, tmp_path):

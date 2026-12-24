@@ -137,3 +137,36 @@ def test_render_uses_assigned_port(bot, monkeypatch):
     assert len(configs) == 1
     assert configs[0].host == "0.0.0.0"
     assert configs[0].port == 8191
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["/game", "/poyga", "/start gp", "🚁 GeoPoyga 3D", "/start gp_abcdefgh12345678"],
+)
+def test_game_link(bot, monkeypatch, text):
+    from urllib.parse import parse_qs, urlsplit
+
+    monkeypatch.setattr(runner, "GAME_APP_URL", URL + "/game/app")
+    bot.me = AsyncMock(return_value=SimpleNamespace(username="TestGeoBot"))
+    with TestClient(create_app(bot, runner.dp, URL)) as client:
+        hook = bot.set_webhook.await_args.kwargs
+        payload = {
+            "update_id": 111,
+            "message": {
+                "message_id": 3,
+                "date": 1700000000,
+                "chat": {"id": 78, "type": "private"},
+                "from": {"id": 78, "is_bot": False, "first_name": "Test"},
+                "text": text,
+            },
+        }
+        r = client.post(HOOK_PATH, json=payload, headers={HEADER: hook["secret_token"]})
+        assert r.status_code == 200
+        method = bot.session.make_request.await_args.args[1]
+        assert isinstance(method, SendMessage) and "GeoPoyga" in method.text
+        link = urlsplit(method.reply_markup.inline_keyboard[0][0].web_app.url)
+        q = parse_qs(link.query)
+        assert link.path == "/game/app" and q["bot"] == ["TestGeoBot"]
+        assert q.get("duel") == (
+            ["abcdefgh12345678"] if text.startswith("/start gp_") else None
+        )

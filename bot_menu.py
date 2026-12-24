@@ -6,7 +6,7 @@ LABELS = {
     "land": "🏡 Kadastr|🏡 Кадастр|🏡 Parcels",
     "files": "📂 Konvertor|📂 Конвертер|📂 Converter",
     "ai": "🤖 GeoAI|🤖 GeoAI|🤖 GeoAI",
-    "game": "🎮 Detektiv|🎮 Детектив|🎮 Detective",
+    "game": "🚁 GeoPoyga 3D",
     "account": "👤 Profil|👤 Профиль|👤 Profile",
     "language": "🌐 Til|🌐 Язык|🌐 Language",
     "home": "🏠 Bosh menyu|🏠 Главное меню|🏠 Main menu",
@@ -66,7 +66,7 @@ HINTS = {
     "perimeter": "Perimetr|Периметр|Perimeter",
     "zone": "Chiqish CRS|Выходная СК|Output CRS",
     "quota": "AI so‘rovlari, bugun|Запросы ИИ сегодня|AI requests today",
-    "open": "O‘yinni ochish|Открыть игру|Open game",
+    "open": "Parvozni boshlash|Начать полёт|Start flight",
     "busy": "Hisoblanmoqda…|Обработка…|Processing…",
 }
 

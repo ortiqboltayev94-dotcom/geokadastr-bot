@@ -21,11 +21,38 @@ Python 3.12. Loyiha papkasida virtual muhit oching va faollashtiring.
 4. Botni `python geokadastr_bot.py` bilan ishga tushiring. Sinov uchun alohida bot tokenidan foydalaning.
 5. Mini App uchun shu katalogda alohida jarayonda `python -m uvicorn game_api.main:app --host 127.0.0.1 --port 8000` ni ishga tushiring. HTTPS proksi orqali /game/ yo‘llarini bitta domenda saqlang. GAME_APP_URL qiymatini https://your-domain.example/game/app ko‘rinishida haqiqiy manzilga sozlang. /game buyrug‘i bilan Telegramdan oching.
 
+## GeoPoyga 3D
+
+Shaxsiy chatda `/game`, `/poyga` yoki `🚁 GeoPoyga 3D` ni tanlang. `/start` yangi klaviaturani chiqaradi. Kompyuterda sinash uchun `http://127.0.0.1:8000/game/app` sahifasini oching. Brauzerda yakka o‘yin ishlaydi. Onlayn reyting va duelga Telegram orqali kiriladi.
+
+- **Poyga** — Xiyobon (6 halqa), City sprint (8 halqa) va Teleminora (10 halqa). Yashil halqa energiyani tiklaydi. Qizil to‘siq 2 soniya jarima beradi. Maqsad barcha halqalardan tezroq o‘tish.
+- **Boshqaruv** — telefon ekranidagi tugmalar yoki A/D, ←/→ bilan buriling. W yoki Space tezlashtiradi, S sekinlashtiradi. P pauza, erkin parvozda +/− balandlikni o‘zgartiradi.
+- **Duel** — finishdan so‘ng do‘stga havola yuborish mumkin. Do‘st botdagi Start tugmasidan o‘sha yo‘nalishni ochadi va sizning eng yaxshi parvozingiz takrori bilan bellashadi. Havola joriy rekordga bog‘langan. Ikki o‘yinchi bir vaqtda onlayn bo‘lishi shart emas.
+- **Reyting** — har bir yo‘nalish bo‘yicha eng tez 10 uchuvchi. Server imzolangan Telegram sessiyasini tekshiradi va bosilgan tugmalar bo‘yicha parvozni soniyasiga 30 qadam bilan qayta hisoblaydi. Shaxsiy rekord, Telegram ID, foydalanuvchi nomi, takror va taklif kodi `pilot_bests_v1` jadvalida saqlanadi. Reytingda taxallus va vaqt ko‘rsatiladi. Ilgari yig‘ilgan ma’lumotlar o‘chirilmaydi.
+- **Xarita** — Toshkent markazi va teleminora yo‘nalishidagi 6,7 × 6,51 km qamrov. WGS 84 koordinatalari 69.2797° E, 41.3117° N tayanch nuqtasiga nisbatan metrga aylantirilgan. 13 027 ta bino konturi mavjud. Balandlik uchun OSM height, qavatlar soni yoki taxminiy qiymat olingan. Teleminora, muzey, stadion va ayrim binolar o‘yin uchun soddalashtirilgan. Daraxtlar va avtomobillar bezak. Model haqiqiy parvoz yoki kadastr o‘lchovlariga mo‘ljallanmagan.
+- **Qurilmalar** — mahalliy Three.js va WebGL 2. WebGL 2 yo‘q qurilmalarda Canvas orqali yengil proyeksiya ishlaydi. Server birinchi yuklanishda xarita va grafik modulni gzip formatida uzatadi.
+
+### Xarita ma’lumotlari va litsenziya
+
+© [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). [Geofabrik O‘zbekiston](https://download.geofabrik.de/asia/uzbekistan.html) manbasidan 2026-12-23 kungi OSM ma’lumotlari ishlatilgan. Hosila ma’lumotlar bazasi `frontend/tashkent.json.gz` [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/) ostida tarqatiladi. Yuklab olish uchun xizmatdagi `/game/tashkent.json` manzilidan ham foydalanish mumkin. `buildings` satrlari balandlik, manba (2 — balandlik, 1 — qavat, 0 — taxmin) va x,z juftliklaridan iborat. `roads` va `streams` avval kenglikni saqlaydi. `parks` va `water` faqat x,z juftliklari. Sharq x musbat, janub z musbat.
+
+Manba fayllarini qayta yig‘ish uchun xizmatdan tashqarida Python 3.12 va Node.js ishlatiladi. Tayyor fayllar repozitoriyda, Render uchun qo‘shimcha build talab qilinmaydi.
+
+```bash
+python -m pip install osmium==4.4.0 shapely==2.2.0
+python tools/build_city.py uzbekistan-latest.osm.pbf
+npm install --no-save three@0.170.0 esbuild@0.28.2
+npx esbuild frontend/vendor/three-entry.js --bundle --minify --format=iife --global-name=T --legal-comments=none --outfile=three.min.js
+gzip -9cn three.min.js > frontend/vendor/three-170.js.gz
+```
+
+Three.js r170 (MIT), litsenziya `frontend/vendor/THREE-LICENSE.txt`. Xarita yangilanganda interfeysdagi xarita URL versiyasini ham oshiring.
+
 ## Saqlash va cheklovlar
 
-DB_PATH va GAME_DB_PATH ni doimiy diskda saqlang. Migratsiyadan avval mavjud SQLite bazalarini zaxiralang. Eski ballar o‘chirilmaydi. API va interfeysni birga yangilang. Telegram imzosi bir soat amal qiladi. Har IP uchun bir jarayonda 120 so‘rov/minut, POST 64 KiB. Ko‘p nusxali serverda umumiy limitni proksida ham sozlang. Mashq raundi oxirgi faoliyatdan 24 soat o‘tib tozalanadi. Bir raundda birinchi hukm va eng yaxshi duel natijasi saqlanadi.
+DB_PATH va GAME_DB_PATH ni doimiy diskda saqlang. Migratsiyadan avval mavjud SQLite bazalarini zaxiralang. Telegram imzosi bir soat amal qiladi. O‘yin API uchun har IP bo‘yicha bir jarayonda daqiqasiga 120 so‘rov, POST uchun 8 KiB. Ko‘p nusxali serverda umumiy limitni proksida ham sozlang.
 
-Botdagi WGS84 kiritish tartibi kenglik, uzunlik. UTM uchun E, N, zona (40–43), SK42 uchun X shimol, Y sharq, zona (10–13). SK42 natijalarini rasmiy ishda qo‘llashdan oldin hududiy etalonlar bilan tekshiring. O‘yin ma’lumotlari sintetik. AI maslahati rasmiy xulosa emas.
+Botdagi WGS84 kiritish tartibi kenglik, uzunlik. UTM uchun E, N, zona (40–43), SK42 uchun X shimol, Y sharq, zona (10–13). SK42 natijalarini rasmiy ishda qo‘llashdan oldin hududiy etalonlar bilan tekshiring. AI maslahati rasmiy xulosa emas.
 
 ## Telegram botida ishlash
 
