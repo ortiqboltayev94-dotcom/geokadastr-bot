@@ -4,12 +4,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from game_api import db
 from game_api.auth import get_current_user
-from game_engine.race import COURSES, HZ, replay
+from game_engine.race import COURSES, HZ, REGION, replay
 
 FRONTEND = Path(__file__).resolve().parents[1] / "frontend"
 ASSETS = {
@@ -18,6 +18,8 @@ ASSETS = {
     "city.js": ("city.js", "text/javascript"),
     "race.js": ("race.js", "text/javascript"),
     "physics.js": ("physics.js", "text/javascript"),
+    "atlas.js": ("atlas.js", "text/javascript"),
+    "region.json": ("region.json", "application/json"),
     "routes.json": ("routes.json", "application/json"),
     "three.js": ("vendor/three-170.js.gz", "text/javascript"),
     "tashkent.json": ("tashkent.json.gz", "application/json"),
@@ -70,6 +72,29 @@ def serve(asset: str):
     return FileResponse(FRONTEND / path, media_type=mime, headers=headers)
 
 
+@app.get("/game/tiles/{key}")
+def get_tile(key: str):
+    record = REGION["index"].get(key)
+    if not record:
+        raise HTTPException(404)
+    bundle, offset, length = record
+    with (FRONTEND / "tiles" / f"{bundle}.ndjson.gz").open("rb") as source:
+        source.seek(offset)
+        data = source.read(length)
+    return Response(
+        data,
+        media_type="application/json",
+        headers={
+            "Content-Encoding": "gzip",
+            "Cache-Control": "public, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+PILOT = Depends(get_current_user)
+
+
 class Flight(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     course: int = Field(ge=0, lt=len(COURSES))
@@ -81,7 +106,7 @@ class Flight(BaseModel):
 
 
 @app.post("/game/api/finish")
-def finish(data: Flight, user=Depends(get_current_user)):
+def finish(data: Flight, user=PILOT):
     ticks = replay(data.course, data.controls)
     if ticks is None:
         raise HTTPException(422, "Parvoz yakunlanmagan")
@@ -89,14 +114,12 @@ def finish(data: Flight, user=Depends(get_current_user)):
 
 
 @app.get("/game/api/board")
-def board(course: int = Query(ge=0, lt=len(COURSES)), user=Depends(get_current_user)):
+def board(course: int = Query(ge=0, lt=len(COURSES)), user=PILOT):
     return {"items": db.bests(course)}
 
 
 @app.get("/game/api/challenge")
-def challenge(
-    code: str = Query(pattern="^[A-Za-z0-9_-]{16}$"), user=Depends(get_current_user)
-):
+def challenge(code: str = Query(pattern="^[A-Za-z0-9_-]{16}$"), user=PILOT):
     race = db.opponent(code)
     if race is None:
         raise HTTPException(404, "Raqib rekordi topilmadi")

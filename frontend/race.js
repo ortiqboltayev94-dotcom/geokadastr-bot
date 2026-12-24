@@ -29,6 +29,80 @@
   const isMobile = () => matchMedia("(pointer:coarse)").matches;
   const pressed = new Set(),
     pointers = new Map();
+  const look = { yaw: 0, pitch: 0, zoom: 1, fpv: false };
+  let drag = null;
+  const resetLook = () => {
+    look.yaw = look.pitch = 0;
+    look.zoom = 1;
+    drag = null;
+    city?.view.classList.remove("looking");
+  };
+  const active = () => mode === "play" || mode === "countdown";
+  function positionCamera(dx, dy) {
+    look.yaw = (look.yaw + dx) % (2 * Math.PI);
+    look.pitch = clamp(look.pitch + dy, look.fpv ? -1.76 : -0.58, look.fpv ? 1.31 : 1.08);
+  }
+  function toggleView() {
+    if (!active() || city.lite) return;
+    look.fpv = !look.fpv;
+    look.zoom = 1;
+    positionCamera(0, 0);
+    $("camMode").setAttribute("aria-pressed", String(look.fpv));
+    note(look.fpv ? "Dron kamerasi" : "Tashqi kamera", 0.8);
+  }
+  function setupCamera() {
+    $("camMode").hidden = !!city.lite;
+    const view = city.view;
+    view.onpointerdown = (e) => {
+      if (!active() || drag) return;
+      view.setPointerCapture(e.pointerId);
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      view.classList.add("looking");
+    };
+    view.onpointermove = (e) => {
+      if (!active() || drag?.id !== e.pointerId) return;
+      positionCamera(
+        ((e.clientX - drag.x) * Math.PI * 1.75) / Math.min(870, innerWidth),
+        ((e.clientY - drag.y) * 2) / innerHeight,
+      );
+      drag.x = e.clientX;
+      drag.y = e.clientY;
+    };
+    view.onpointerup =
+      view.onpointercancel =
+      view.onlostpointercapture =
+        (e) => {
+          if (e.pointerId === drag?.id) drag = null;
+          if (!drag) view.classList.remove("looking");
+        };
+    view.oncontextmenu = (e) => e.preventDefault();
+    view.onwheel = (e) => {
+      if (active()) {
+        e.preventDefault();
+        look.zoom = clamp(look.zoom + e.deltaY * 0.001, 0.72, 1.85);
+      }
+    };
+    view.ondblclick = resetLook;
+  }
+  function openMap() {
+    const before = mode;
+    if (mode !== "home" && !(free && active())) return;
+    change("map");
+    Atlas.picker(
+      city,
+      state,
+      (x, z) => {
+        start(true, [x, z]);
+      },
+      () => {
+        if (before === "home") home();
+        else {
+          change("play");
+          acc = 0;
+        }
+      },
+    );
+  }
   const pad = (x) => String(x).padStart(2, "0");
   const format = (ticks) => (ticks / HZ).toFixed(2) + " s";
   function haptic(type) {
@@ -53,6 +127,8 @@
     notice = elapsed + time;
   }
   function clearControls() {
+    drag = null;
+    city?.view.classList.remove("looking");
     pressed.clear();
     pointers.clear();
     document.querySelectorAll(".held").forEach((el) => el.classList.remove("held"));
@@ -136,7 +212,7 @@
       "info",
       "GeoPoyga 3D",
       "Qanday o‘ynaladi?",
-      "Dron o‘zi oldinga uchadi. Yashil halqalarni ketma-ket nishonga oling. Qizil to‘siqqa urilsangiz 2 soniya yo‘qotasiz.\n\nTelefon  ·  Chap va o‘ng tugmalarni bosib buriling. Chaqmoq tezlashtiradi, pastga qo‘sh strelka sekinlashtiradi.\n\nKompyuter  ·  A va D yoki ← → bilan buriling. W yoki Space tezlashtiradi, S sekinlashtiradi. P o‘yinni to‘xtatadi.\n\nErkin parvozda + va − bilan balandlikni o‘zgartiring.\n\nToshkent markazining o‘yin modeli. Bino balandliklarining bir qismi taxminiy. Xarita navigatsiya uchun mo‘ljallanmagan.",
+      "Dron o‘zi oldinga uchadi. Yashil halqalarni ketma-ket nishonga oling. Qizil to‘siqqa urilsangiz 2 soniya yo‘qotasiz.\n\nTelefon  ·  Chap va o‘ng tugmalarni bosib buriling. Chaqmoq tezlashtiradi, pastga qo‘sh strelka sekinlashtiradi.\n\nKompyuter  ·  A va D yoki ← → bilan buriling. W yoki Space tezlashtiradi, S sekinlashtiradi. P o‘yinni to‘xtatadi.\n\nErkin parvozda + va − bilan balandlikni o‘zgartiring.\n\nKamera uchun tasvirni istalgan tomonga suring. Q/E bilan atrofga, R/F bilan yuqori va pastga qarang. C yoki 360° tugmasi kamerani oldinga qaytaradi. 3D rejimda V yoki FPV dron ko‘rinishini yoqadi. M orqali erkin parvoz nuqtasini tanlang.\n\nToshkentning o‘yin modeli. Bino balandliklarining bir qismi taxminiy. Xarita navigatsiya uchun mo‘ljallanmagan.",
       [["Tushundim", home]],
     );
   }
@@ -163,11 +239,18 @@
           (record() ? "Sizning rekordingiz　" + format(record()) + "\n\n" : "") + e.message;
     }
   }
-  function start(roam = false) {
+  function start(roam = false, point = null) {
     session++;
     free = roam;
+    resetLook();
+    $("mapFlight").hidden = !free;
     state = initial(c);
     alt = c.alt;
+    if (point) {
+      [state.x, state.z] = point;
+      state.yaw = 0;
+      alt = 145;
+    }
     roll = 0;
     log = "";
     share = null;
@@ -175,8 +258,8 @@
     rival = !free && opponent?.course === course ? initial(c) : null;
     $("height").hidden = !free;
     $("hint").textContent = isMobile()
-      ? "‹ ›  Burilish　 ·　 ϟ Tezlik　 ·　 ⌄ Tormoz"
-      : "← →  Burilish　 ·　 W  Tezlik　 ·　 S  Tormoz　 ·　 P  Pauza";
+      ? "Atrofga qarash uchun tasvirni suring"
+      : "← → Burilish · Q/E yoki sichqoncha bilan atrofga qarang";
     $("hint").hidden = false;
     $("time").classList.remove("danger");
     $("flash").style.background = "";
@@ -309,11 +392,7 @@
       s.elapsed++;
       s.yaw += (turn * 1.37) / HZ;
       s.speed += ((brake ? 0 : boost ? 93 : 34) - s.speed) * 0.1;
-      const x = s.x + (Math.sin(s.yaw) * s.speed) / HZ,
-        z = s.z - (Math.cos(s.yaw) * s.speed) / HZ;
-      s.x = clamp(x, -4100, 1500);
-      s.z = clamp(z, -4440, 1200);
-      if (x !== s.x || z !== s.z) note("Xarita chegarasi · Buriling", 0.5);
+      if (!Flight.move(s)) note("Shahar chegarasi · Qaytdingiz", 1.2);
       alt = clamp(alt + (Number(held("up")) - Number(held("down"))) * 2.5, 82, 430);
       return;
     }
@@ -396,6 +475,12 @@
     }
     g.restore();
     g.beginPath();
+    g.moveTo(0, 0);
+    g.arc(0, 0, 116, look.yaw - Math.PI / 2 - 0.44, look.yaw - Math.PI / 2 + 0.44);
+    g.closePath();
+    g.fillStyle = "#d7ff4980";
+    g.fill();
+    g.beginPath();
     g.moveTo(0, -22);
     g.lineTo(-15, 16);
     g.lineTo(0, 10);
@@ -409,6 +494,12 @@
     g.restore();
   }
   function hud() {
+    const degree = (Math.round((look.yaw * 180) / Math.PI) + 360) % 360;
+    $("degrees").textContent = degree ? degree + "°" : "360°";
+    $("resetLook").classList.toggle(
+      "rotated",
+      degree > 0 || Math.abs(look.pitch) > 0.02 || look.zoom !== 1,
+    );
     const s = state,
       t = Math.ceil(left() / HZ),
       gate = c.gates[s.gate];
@@ -458,14 +549,23 @@
       }
     }
     if (mode === "play" || mode === "countdown") {
+      positionCamera(
+        (Number(held("east")) - Number(held("west"))) * dt * 2.35,
+        (Number(held("lower")) - Number(held("raise"))) * dt * 1.15,
+      );
       hud();
     }
     const standby = mode === "home" || mode === "board" || mode === "info";
+    if (mode === "map") {
+      requestAnimationFrame(animate);
+      return;
+    }
     if ((mode !== "paused" && mode !== "results" && (!standby || now - frame >= 33)) || frame === 0) {
       city.render({
         state,
         c,
         menu: standby,
+        look,
         free,
         t: elapsed,
         roll,
@@ -484,7 +584,14 @@
   $("nextRoute").onclick = () => select(course + 1);
   $("pauseBtn").onclick = pause;
   $("reload").onclick = () => location.reload();
+  $("mapHome").onclick = $("mapFlight").onclick = openMap;
+  $("resetLook").onclick = resetLook;
+  $("camMode").onclick = toggleView;
   const controls = {
+    KeyQ: "west",
+    KeyE: "east",
+    KeyR: "raise",
+    KeyF: "lower",
     ArrowLeft: "left",
     KeyA: "left",
     ArrowRight: "right",
@@ -501,6 +608,22 @@
   };
   document.addEventListener("keydown", (e) => {
     if (e.repeat || !city) return;
+    if (mode === "map") {
+      if (["Escape", "KeyM"].includes(e.code)) $("leaveMap").click();
+      return;
+    }
+    if (e.code === "KeyM") {
+      openMap();
+      return;
+    }
+    if (e.code === "KeyV" && active()) {
+      toggleView();
+      return;
+    }
+    if (e.code === "KeyC" && active()) {
+      resetLook();
+      return;
+    }
     if (mode === "home") {
       if (e.code === "ArrowLeft") select(course - 1);
       if (e.code === "ArrowRight") select(course + 1);
@@ -553,16 +676,22 @@
   }
   async function boot() {
     const fetchJSON = async (path) => {
-      const r = await fetch("/game/" + path + ".json?v=1");
+      const r = await fetch("/game/" + path + ".json?v=2");
       if (!r.ok) throw Error(path);
       return r.json();
     };
-    const [routes, map] = await Promise.all([fetchJSON("routes"), fetchJSON("tashkent")]);
+    const [routes, map, region] = await Promise.all([
+      fetchJSON("routes"),
+      fetchJSON("tashkent"),
+      fetchJSON("region"),
+    ]);
+    Flight.setRegion(region);
     courses = routes;
     select(0);
     $("loadText").textContent = "3D shahar tayyorlanmoqda…";
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    city = City.create($("scene"), map);
+    city = await City.create($("scene"), map, region);
+    setupCamera();
     city.view.addEventListener("webglcontextlost", (e) => {
       e.preventDefault();
       pause();

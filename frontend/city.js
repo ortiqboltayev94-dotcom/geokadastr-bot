@@ -17,14 +17,15 @@ const City = (() => {
     };
   }
   const low = () => Math.min(innerWidth, innerHeight) < 600;
+  const isNest = (p) => p[0] === 195 && Math.abs(p[2] + 2321) < 102 && Math.abs(p[3] + 41) < 44;
   function terrain(data, size) {
     const c = canvas(size),
-      g = c.getContext("2d"),
-      random = rng(2026);
+      g = c.getContext("2d", { willReadFrequently: true }),
+      random = rng(2026 + data.bounds[0] * 713 + data.bounds[1]);
     const [x, z, r, b] = data.bounds;
     g.scale(size / (r - x), size / (b - z));
     g.translate(-x, -z);
-    g.fillStyle = "#b2c298";
+    g.fillStyle = "#b5be9f";
     g.fillRect(x, z, r - x, b - z);
     function trace(p, i = 0, dx = 0, dz = 0) {
       g.beginPath();
@@ -32,17 +33,49 @@ const City = (() => {
       for (i += 2; i < p.length; i += 2) g.lineTo(p[i] + dx, p[i + 1] + dz);
     }
     const trees = [];
+    function tree(u, v) {
+      if (u >= x && u < r && v >= z && v < b) trees.push([u, v]);
+    }
     for (const p of data.parks) {
       trace(p);
-      g.fillStyle = random() < 0.5 ? "#83ae70" : "#72a970";
+      g.fillStyle = ["#719669", "#829e5d", "#79a26d", "#659777", "#78955a"][Math.floor(random() * 5)];
       g.fill();
       for (let i = 0; i < p.length; i += 4) {
-        trees.push([p[i] + random() * 9, p[i + 1] + random() * 9]);
+        tree(p[i] + random() * 9, p[i + 1] + random() * 9);
       }
     }
-    for (let i = 0; i < 53000; i++) {
-      g.fillStyle = random() > 0.5 ? "#4c903526" : "#fff3ad33";
-      g.fillRect(x + random() * (r - x), z + random() * (b - z), random() * 35, random() * 24);
+    // Scatter foliage inside mapped woods and green spaces.
+    for (const p of data.parks) {
+      let l = r,
+        h = x,
+        u = b,
+        v = z;
+      for (let i = 0; i < p.length; i += 2) {
+        l = Math.min(l, p[i]);
+        h = Math.max(h, p[i]);
+        u = Math.min(u, p[i + 1]);
+        v = Math.max(v, p[i + 1]);
+      }
+      const area = (h - l) * (v - u);
+      if (area < 1400 || area > 320000 || p.length > 400) continue;
+      for (let k = 0; k < Math.min(60, area / 420); k++) {
+        const a = l + random() * (h - l),
+          c = u + random() * (v - u);
+        let inside = false;
+        for (let j = 0, i = p.length - 2; j < p.length; i = j, j += 2) {
+          if (
+            p[i + 1] > c !== p[j + 1] > c &&
+            a < ((p[j] - p[i]) * (c - p[i + 1])) / (p[j + 1] - p[i + 1]) + p[i]
+          )
+            inside = !inside;
+        }
+        if (inside && Math.hypot(a + 1620, c + 416) > 130 && Math.hypot(a + 5610, c - 3550) > 132)
+          tree(a, c);
+      }
+    }
+    for (let i = 0; i < 9000; i++) {
+      g.fillStyle = random() > 0.5 ? "#4c90351d" : "#fff3ad24";
+      g.fillRect(x + random() * (r - x), z + random() * (b - z), random() * 13, random() * 12);
     }
     g.lineJoin = "round";
     g.lineCap = "round";
@@ -62,7 +95,7 @@ const City = (() => {
       for (const p of data.roads) {
         if (pass === 2 && p[0] < 10) continue;
         trace(p, 1);
-        g.lineWidth = pass === 0 ? p[0] + 3 : pass === 1 ? p[0] : 1.5;
+        g.lineWidth = pass === 0 ? p[0] + 4 : pass === 1 ? p[0] : 1.05;
         g.strokeStyle =
           pass === 0
             ? "#ead9c1"
@@ -71,37 +104,46 @@ const City = (() => {
                 ? "#e9ddc5"
                 : p[0] < 7
                   ? "#adaea4"
-                  : "#707985"
-              : "#ffedc6";
+                  : "#606a74"
+              : "#f6f1d1";
         g.stroke();
-        if (pass === 0 && p[0] > 8) {
+        if (pass === 0 && p[0] >= 7 && p[0] < 30) {
           for (let j = 1; j < p.length - 2; j += 2) {
             let dx = p[j + 2] - p[j],
               dz = p[j + 3] - p[j + 1],
               len = Math.hypot(dx, dz);
             if (len < 8) continue;
-            for (let d = 0; d < len; d += 22) {
+            for (let d = 0; d < len; d += p[0] < 10 ? 45 : 21) {
               let offset = (random() < 0.5 ? 1 : -1) * (p[0] * 0.5 + 6);
-              trees.push([
-                p[j] + (d * dx - offset * dz) / len,
-                p[j + 1] + (d * dz + offset * dx) / len,
-              ]);
+              tree(p[j] + (d * dx - offset * dz) / len, p[j + 1] + (d * dz + offset * dx) / len);
             }
           }
         }
       }
     }
     g.setLineDash([]);
-    g.fillStyle = "#38506660";
+    g.fillStyle = "#16273f6a";
     for (const p of data.buildings) {
-      const h = Math.min(120, p[0]);
-      trace(p, 2, -0.54 * h, 0.43 * h);
+      const h = isNest(p) ? 19 : Math.min(120, p[0]);
+      const dx = -0.64 * h,
+        dz = 0.48 * h;
+      trace(p, 2, dx, dz);
+      for (let j = 2; j < p.length; j += 2) {
+        const k = j + 2 < p.length ? j + 2 : 2;
+        g.moveTo(p[j], p[j + 1]);
+        g.lineTo(p[k], p[k + 1]);
+        g.lineTo(p[k] + dx, p[k + 1] + dz);
+        g.lineTo(p[j] + dx, p[j + 1] + dz);
+        g.closePath();
+      }
       g.fill();
-      trace(p, 2, -0.24 * h, 0.21 * h);
+    }
+    if (x <= -2321 && r > -2321 && z <= -41 && b > -41) {
+      trace([-2295, -61, -2295, -21, -2420, 73, -2472, 73, -2472, 33, -2347, -61]);
       g.fill();
     }
     for (const t of trees) {
-      t.push(3 + random() * 4.6);
+      t.push(2.8 + random() * 4.1);
       g.fillStyle = "#30464657";
       g.beginPath();
       g.arc(t[0] - 5, t[1] + 4, t[2] + 0.8, 0, TAU);
@@ -116,7 +158,7 @@ const City = (() => {
 
   function sky() {
     const c = canvas(2048, 1024),
-      g = c.getContext("2d"),
+      g = c.getContext("2d", { willReadFrequently: true }),
       random = rng(41);
     const grad = g.createLinearGradient(0, 125, 0, 525);
     for (const [f, col] of [
@@ -129,37 +171,51 @@ const City = (() => {
       grad.addColorStop(f, col);
     g.fillStyle = grad;
     g.fillRect(0, 0, 2048, 1024);
-    for (let i = 0; i < 80; i++) {
+    const glow = g.createRadialGradient(1240, 416, 8, 1240, 416, 150);
+    glow.addColorStop(0, "#fff9e9");
+    glow.addColorStop(0.14, "#fff7d6aa");
+    glow.addColorStop(1, "#fff4cd00");
+    g.fillStyle = glow;
+    g.fillRect(1080, 250, 320, 310);
+    for (let i = 0; i < 56; i++) {
       let x = random() * 2048,
-        y = 290 + random() * 165;
-      for (let j = 0; j < 9; j++) {
-        g.fillStyle = "#fff9f519";
-        g.beginPath();
-        g.ellipse(
-          x + random() * 80,
-          y + random() * 11,
-          12 + random() * 38,
-          2 + random() * 5,
-          0,
-          0,
-          TAU,
-        );
-        g.fill();
+        y = 290 + random() * 172;
+      g.save();
+      g.translate(x, y);
+      g.scale(1, 0.25);
+      for (let j = 0; j < 8; j++) {
+        let px = random() * 112,
+          py = random() * 31,
+          r = 14 + random() * 39;
+        const fog = g.createRadialGradient(px, py, 0, px, py, r);
+        fog.addColorStop(0, "#fffaf653");
+        fog.addColorStop(1, "#f5fafd00");
+        g.fillStyle = fog;
+        g.fillRect(px - r, py - r, r * 2, r * 2);
       }
+      g.restore();
     }
-    for (let i = 0; i < 3; i++) {
+    // Periodic profiles keep the horizon continuous through a full rotation.
+    for (let i = 0; i < 4; i++) {
       g.beginPath();
-      g.moveTo(0, 525);
+      g.moveTo(0, 598);
       for (let x = 0; x <= 2048; x++) {
-        let h =
-          11 + 12 * sin(x * 0.021 + i) + 7 * sin(x * 0.082 + i) + 4 * sin(x * 0.21) + random() * 3;
-        g.lineTo(x, 502 + i * 5 - h * (1 - 0.27 * i));
+        const a = (x * TAU) / 2048;
+        let h = 0;
+        for (let j = 0; j < 6; j++) h += sin((9 + i + j * 3) * 2 ** j * a + i * 4 + j) * 0.52 ** j;
+        const relief = 0.12 + 0.88 * (0.5 - 0.5 * cos(a + 0.6)) ** 2;
+        g.lineTo(x, 513 + 4 * i - relief * (1 - i * 0.2) * (20 + 8 * h));
       }
-      g.lineTo(2048, 556);
-      g.lineTo(0, 556);
-      g.fillStyle = ["#aecadf", "#93b4cd", "#bdd6dd"][i];
+      g.lineTo(2048, 598);
+      g.closePath();
+      g.fillStyle = ["#afc7d884", "#9bb7ce9d", "#a5bece", "#b8cfd8"][i];
       g.fill();
     }
+    const haze = g.createLinearGradient(0, 487, 0, 537);
+    haze.addColorStop(0, "#bdd6dd00");
+    haze.addColorStop(1, "#bdd6dd");
+    g.fillStyle = haze;
+    g.fillRect(0, 487, 2048, 537);
     return c;
   }
   function facade() {
@@ -184,7 +240,7 @@ const City = (() => {
     }
     return c;
   }
-  function init3D(host, data, land) {
+  function init3D(host, data, stream) {
     const renderer = new T.WebGLRenderer({
       antialias: !low(),
       alpha: false,
@@ -199,7 +255,7 @@ const City = (() => {
     const scene = new T.Scene(),
       camera = new T.PerspectiveCamera(56, 1, 0.25, 6500);
     scene.add(camera);
-    scene.fog = new T.Fog(0xbdd6dd, 200, 2060);
+    scene.fog = new T.Fog(0xbdd6dd, 220, 1850);
     const sun = new T.DirectionalLight(0xffedd5, 2.15);
     sun.position.set(110, 170, -84);
     scene.add(new T.HemisphereLight(0xf4f8ff, 0xb8c0ca, 2.0), sun);
@@ -222,17 +278,16 @@ const City = (() => {
       plain(0xffffff, { side: T.BackSide, map: texture(sky()), fog: false, depthWrite: false }),
     );
     skybox.renderOrder = -2;
-    const [x0, z0, x1, z1] = data.bounds;
-    const ground = mesh(
+    const backing = mesh(
       scene,
-      new T.PlaneGeometry(x1 - x0, z1 - z0),
-      plain(0xffffff, { map: texture(land.map) }),
-      (x0 + x1) / 2,
+      new T.PlaneGeometry(9000, 9000),
+      plain(0x98ac8c, { depthWrite: false }),
       0,
-      (z0 + z1) / 2,
+      -2,
+      0,
     );
-    ground.rotation.x = -PI / 2;
-    mesh(scene, new T.PlaneGeometry(11500, 11500), plain(0x9fb9a8), 0, -1, -1200).rotation.x = -PI / 2;
+    backing.rotation.x = -PI / 2;
+    backing.renderOrder = -1;
     const windows = texture(facade());
     windows.wrapS = windows.wrapT = T.RepeatWrapping;
     const topSheet = canvas(256),
@@ -266,25 +321,64 @@ const City = (() => {
     const rand = rng(961);
     const wallColors = [0xfff2dc, 0xe3d8ca, 0xe9ebee, 0xd3e7ed, 0xe9ddc4, 0xdad1bc];
     const roofColors = [0xf6f3e2, 0xe3dbcf, 0xbcc9cb, 0xdba38a, 0xe8e1cf, 0xe1e0d6];
-    const cells = new Map(),
-      tiles = [];
-    function cell(x, z) {
-      const i = Math.floor(x / 520),
-        j = Math.floor(z / 520),
-        key = i + ":" + j;
-      if (!cells.has(key)) cells.set(key, { x: i * 520 + 260, z: j * 520 + 260, homes: [], trees: [] });
-      return cells.get(key);
+    const tiles = new Set(),
+      streets = new Map();
+    function attach(data) {
+      const land = terrain(data, low() ? 896 : 1408),
+        [x, z, r, b] = data.bounds;
+      const tex = texture(land.map);
+      tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+      data.ground = mesh(
+        scene,
+        new T.PlaneGeometry(r - x, b - z),
+        plain(0xffffff, { map: tex }),
+        (x + r) / 2,
+        0,
+        (z + b) / 2,
+      );
+      data.ground.rotation.x = -PI / 2;
+      data.parts = new Map();
+      function cell(a, b) {
+        const i = Math.floor(a / 512),
+          j = Math.floor(b / 512),
+          key = i + ":" + j;
+        if (!data.parts.has(key)) {
+          const p = { x: i * 512 + 256, z: j * 512 + 256, homes: [], trees: [] };
+          data.parts.set(key, p);
+          tiles.add(p);
+        }
+        return data.parts.get(key);
+      }
+      for (const p of data.buildings) cell(p[2], p[3]).homes.push(p);
+      for (const t of land.trees) cell(t[0], t[1]).trees.push(t);
+      const paths = [];
+      streets.set(data.key, paths);
+      for (const p of data.roads) {
+        if (p[0] < 10 || p[0] > 26) continue;
+        for (let j = 1; j < p.length - 3; j += 2) {
+          const dx = p[j + 2] - p[j],
+            dz = p[j + 3] - p[j + 1],
+            d = Math.hypot(dx, dz);
+          if (d > 38) paths.push([p[j], p[j + 1], dx, dz, d, rand(), rand() < 0.5 ? 1 : -1]);
+        }
+      }
+      lastTileX = Infinity;
     }
-    for (const p of data.buildings) cell(p[2], p[3]).homes.push(p);
-    for (const p of land.trees) cell(p[0], p[1]).trees.push(p);
-    const streets = [];
-    for (const p of data.roads) {
-      if (p[0] < 10) continue;
-      for (let j = 1; j < p.length - 3; j += 2) {
-        const dx = p[j + 2] - p[j],
-          dz = p[j + 3] - p[j + 1],
-          d = Math.hypot(dx, dz);
-        if (d > 38) streets.push([p[j], p[j + 1], dx, dz, d, rand(), rand() < 0.5 ? 1 : -1]);
+    function release(data) {
+      scene.remove(data.ground);
+      data.ground.geometry.dispose();
+      data.ground.material.map.dispose();
+      data.ground.material.dispose();
+      streets.delete(data.key);
+      for (const tile of data.parts.values()) {
+        tiles.delete(tile);
+        if (tile.group) {
+          scene.remove(tile.group);
+          for (const obj of tile.group.children) {
+            if (obj.isInstancedMesh) obj.dispose();
+            else obj.geometry.dispose();
+          }
+        }
       }
     }
     const traffic = new T.InstancedMesh(new T.BoxGeometry(2, 1.55, 4.9), lit(0xffffff), 650);
@@ -298,25 +392,26 @@ const City = (() => {
     scene.add(traffic);
     function trafficTick(x, z, t) {
       let n = 0;
-      for (const [ax, az, dx, dz, d, f, k] of streets) {
-        if (Math.abs(ax - x) > 620 || Math.abs(az - z) > 620) continue;
-        const p = ((t * 10) / d + f) % 1,
-          u = k === 1 ? p : 1 - p;
-        transform.position.set(
-          ax + u * dx - (2.6 * k * dz) / d,
-          0.96,
-          az + u * dz + (2.6 * k * dx) / d,
-        );
-        transform.rotation.set(0, Math.atan2(dx, dz), 0);
-        transform.scale.set(1, 1, 1);
-        transform.updateMatrix();
-        traffic.setMatrixAt(n++, transform.matrix);
-        if (n >= 650) break;
-      }
+      trafficLoop: for (const paths of streets.values())
+        for (const [ax, az, dx, dz, d, f, k] of paths) {
+          if (Math.abs(ax - x) > 620 || Math.abs(az - z) > 620) continue;
+          const p = ((t * 10) / d + f) % 1,
+            u = k === 1 ? p : 1 - p;
+          transform.position.set(
+            ax + u * dx - (2.6 * k * dz) / d,
+            0.96,
+            az + u * dz + (2.6 * k * dx) / d,
+          );
+          transform.rotation.set(0, Math.atan2(dx, dz), 0);
+          transform.scale.set(1, 1, 1);
+          transform.updateMatrix();
+          traffic.setMatrixAt(n++, transform.matrix);
+          if (n >= 650) break trafficLoop;
+        }
       traffic.count = n;
       traffic.instanceMatrix.needsUpdate = true;
     }
-    const treeGeo = new T.IcosahedronGeometry(1, 0),
+    const treeGeo = new T.IcosahedronGeometry(1, 1),
       treeMat = lit(0xffffff, { flatShading: true });
     const transform = new T.Object3D();
     function form(tile) {
@@ -331,12 +426,13 @@ const City = (() => {
         ruv = [];
       const tint = new T.Color();
       for (const p of tile.homes) {
-        const h = p[0],
+        // The mapped footprint of Nest One includes the entire podium.
+        const h = isNest(p) ? 19 : p[0],
           n = p.length / 2 - 1;
         if (h === 375) continue;
         const base = roof.length / 3;
         const vertices = [];
-        const colorIndex = Math.floor(rand() * 6);
+        const colorIndex = Math.abs(17 * p[2] + 31 * p[3]) % 6;
         const top = tint.setHex(h >= 45 ? 0xcfe0e3 : roofColors[colorIndex]);
         for (let j = 2; j < p.length; j += 2) {
           vertices.push(new T.Vector2(p[j], p[j + 1]));
@@ -344,8 +440,54 @@ const City = (() => {
           ruv.push(p[j] / 38, p[j + 1] / 38);
           rc.push(top.r, top.g, top.b);
         }
-        const triangles =
-          n === 4
+        const pitched =
+          n === 4 &&
+          h <= 9 &&
+          vertices.every((v, i) => v.distanceTo(vertices[(i + 1) % 4]) < 34) &&
+          vertices.every((v, i) => {
+            const a = vertices[(i + 1) % 4].clone().sub(v),
+              b = vertices[(i + 3) % 4].clone().sub(v);
+            return Math.abs(a.dot(b)) < 0.42 * a.length() * b.length();
+          });
+        if (pitched) {
+          // Hipped roof with a shorter ridge along the longest axis.
+          roof.length = base * 3;
+          rc.length = base * 3;
+          ruv.length = base * 2;
+          const [a, b, c, d] = vertices;
+          const sides = a.distanceTo(b) < a.distanceTo(d) ? [a, b, c, d] : [b, c, d, a];
+          const center = (u, v) => u.clone().lerp(v, 0.5);
+          const left = center(sides[0], sides[1]),
+            right = center(sides[2], sides[3]);
+          const u = left.clone().lerp(right, 0.29),
+            v = right.clone().lerp(left, 0.29);
+          const rise = Math.min(3, sides[0].distanceTo(sides[1]) * 0.225);
+          const tintRoof = new T.Color(
+            [0xb9876e, 0xb6b5ae, 0x85919a, 0xab6253, 0x8b959d, 0xb7a489][colorIndex],
+          );
+          for (let j = 0; j < 4; j++) {
+            const first = roof.length / 3,
+              A = sides[j],
+              B = sides[(j + 1) % 4];
+            const face = [
+              [A, B, u],
+              [A, B, v, u],
+              [A, B, v],
+              [A, B, u, v],
+            ][j];
+            const shade = 0.89 + 0.29 * Math.sin(Math.atan2(B.y - A.y, B.x - A.x) + 0.66);
+            for (const q of face) {
+              roof.push(q.x, h + (q === u || q === v ? rise : 0), q.y);
+              ruv.push(0.42, 0.46);
+              rc.push(tintRoof.r * shade, tintRoof.g * shade, tintRoof.b * shade);
+            }
+            tri.push(first, first + 1, first + 2);
+            if (face.length === 4) tri.push(first, first + 2, first + 3);
+          }
+        }
+        const triangles = pitched
+          ? []
+          : n === 4
             ? [
                 [0, 1, 2],
                 [0, 2, 3],
@@ -366,7 +508,10 @@ const City = (() => {
           const w = Math.max(1, Math.round(d / 3.4)) / 8,
             v = Math.max(1, Math.round(h / 3.4)) / 4;
           uv.push(0, 0, w, 0, w, v, 0, v);
-          for (let k = 0; k < 4; k++) color.push(paint.r * shade, paint.g * shade, paint.b * shade);
+          for (let k = 0; k < 4; k++) {
+            const light = shade * (k < 2 ? 0.61 : 1.04);
+            color.push(paint.r * light, paint.g * light, paint.b * light);
+          }
         }
       }
       function batch(xyz, el, rgb, mat, tex) {
@@ -390,7 +535,7 @@ const City = (() => {
           trees.setMatrixAt(i, transform.matrix);
           trees.setColorAt(
             i,
-            tint.setHex([0x5e9546, 0x297b62, 0x568b48, 0x78a84e][Math.floor(rand() * 4)]),
+            tint.setHex([0x587736, 0x276649, 0x397d43, 0x77983d][Math.floor(rand() * 4)]),
           );
         });
         group.add(trees);
@@ -398,7 +543,7 @@ const City = (() => {
       scene.add(group);
       tile.group = group;
     }
-    for (const tile of cells.values()) tiles.push(tile);
+
     const cube = new T.BoxGeometry(1, 1, 1);
     const matCache = new Map();
     function material(c) {
@@ -442,7 +587,7 @@ const City = (() => {
       beam(leg, steel, [0, 46, 34], [0, 64, 5], 3);
       cylinder(leg, ivory, 0, 4, 56, 8, 11, 8);
     }
-    cylinder(tower, ivory, 0, 79, 0, 6, 12, 158);
+    cylinder(tower, ivory, 0, 86, 0, 6, 12, 172);
     for (const [y, top, bottom, h, col] of [
       [94, 18, 8, 12, steel],
       [104, 19, 19, 8, ivory],
@@ -457,6 +602,79 @@ const City = (() => {
     }
     for (let j = 0; j < 10; j++)
       cylinder(tower, j % 2 ? red : ivory, 0, 248 + j * 13.3, 0, 3 - j * 0.24, 3.24 - j * 0.24, 13.4);
+    const beacon = plain(0xff431f);
+    cylinder(tower, beacon, 0, 375, 0, 1.4, 1.4, 2);
+    for (const y of [109, 113, 116, 159, 167, 181, 208, 228]) {
+      const r = y < 119 ? 19.45 : y < 181 ? 9.6 : 6.6;
+      cylinder(tower, ivory, 0, y, 0, r, r, 1.2, 32);
+    }
+    for (let i = 0; i < 18; i++) {
+      const a = (i * TAU) / 18;
+      box(tower, ivory, 19 * sin(a), 113, 19 * cos(a), 0.64, 12, 0.65);
+    }
+    // Tashkent City. Three stepped glazed volumes on a shared low podium.
+    const nest = group(scene, -2321, 0, -41);
+    nest.rotation.y = -0.081;
+    const panes = canvas(256, 512),
+      glass = panes.getContext("2d");
+    for (let j = 0; j < 48; j++)
+      for (let i = 0; i < 12; i++) {
+        const start = (j * 512) / 48,
+          xx = (i * 256) / 12;
+        glass.fillStyle = rand() > 0.85 ? "#9bb7c6" : rand() > 0.5 ? "#638aa4" : "#5a7c97";
+        glass.fillRect(xx, start, 22, 11);
+        glass.fillStyle = "#dce3e3";
+        glass.fillRect(xx, start, i % 3 === 0 ? 4 : 1, 11);
+        glass.fillRect(xx, start, 22, 1.8);
+        glass.fillStyle = "#1231488a";
+        glass.fillRect(xx + 2, start + 2, 20, 1.5);
+      }
+    const curtain = lit(0xffffff, { map: texture(panes) });
+    for (const [x, z, w, d, h, y] of [
+      [-13, 0, 23, 42, 174, 94],
+      [13, 0, 23, 42, 174, 81],
+      [0, 0, 19, 49, 195, 64],
+    ]) {
+      box(nest, curtain, x, (h + 18) / 2, z, w, h - 18, d);
+      box(nest, ivory, x, h, z, w + 1, 2, d + 1);
+      box(nest, 0xb16b37, x, y, z, w + 1, 4, d + 1);
+      for (const l of [-1, 1])
+        for (const k of [-1, 1])
+          box(nest, ivory, x + (w * l) / 2, (h + 18) / 2, z + (k * d) / 2, 1.35, h - 18, 1.35);
+    }
+    cylinder(nest, steel, 0, 206, 0, 0.24, 1.3, 22);
+    for (const x of [-62, 62]) {
+      box(nest, curtain, x, 40, 0, 37, 50, 41);
+      box(nest, ivory, x, 66, 0, 38, 2, 43);
+    }
+    // Chorsu bazaar, glazed turquoise mosaic dome and roof lantern.
+    const bazaar = group(scene, -3729, 0, -1675);
+    const mosaic = canvas(512, 128),
+      glaze = mosaic.getContext("2d");
+    for (let i = 0; i < 128; i++)
+      for (let j = 0; j < 32; j++) {
+        const band = Math.abs((i % 8) - 4) + Math.abs((j % 8) - 4);
+        glaze.fillStyle =
+          band === 4
+            ? "#a3e6d6"
+            : j % 16 === 0 || band <= 1
+              ? "#175a90"
+              : rand() > 0.5
+                ? "#19c3bf"
+                : "#159fbc";
+        glaze.fillRect(i * 4, j * 4, 4, 4);
+      }
+    const topDome = mesh(
+      bazaar,
+      new T.SphereGeometry(44.8, 64, 20, 0, TAU, 0, PI / 2),
+      lit(0xffffff, { map: texture(mosaic) }),
+      0,
+      16,
+    );
+    topDome.scale.y = 0.49;
+    cylinder(bazaar, 0x0f748b, 0, 16, 0, 46, 46, 2, 48);
+    cylinder(bazaar, 0x387898, 0, 38, 0, 5, 7, 3);
+    cylinder(bazaar, ivory, 0, 40, 0, 3, 6, 1);
     const museum = group(scene, -60, 0, -220);
     cylinder(museum, ivory, 0, 16, 0, 37, 37, 3, 40);
     cylinder(museum, 0x1c89a6, 0, 20, 0, 23, 24, 7, 36);
@@ -490,6 +708,30 @@ const City = (() => {
     cylinder(stadium, 0x51a559, 0, 16.3, 0, 69, 68, 2, 48).scale.z = 1.34;
     for (const k of [-1, 1]) box(stadium, ivory, k * 34, 17.5, 0, 1, 0.2, 104);
     for (const k of [-1, 0, 1]) box(stadium, ivory, 0, 17.5, k * 52, 69, 0.2, 1);
+    const milliy = group(scene, -5610, 0, 3550);
+    for (const obj of stadium.children) milliy.add(obj.clone());
+    mesh(
+      milliy,
+      new T.RingGeometry(68, 98, 64),
+      lit(ivory, { side: T.DoubleSide }),
+      0,
+      25,
+      0,
+    ).rotation.x = -PI / 2;
+    milliy.children[milliy.children.length - 1].scale.y = 1.23;
+    for (const place of [stadium, milliy]) {
+      mesh(
+        place,
+        new T.RingGeometry(8.6, 9.4, 32),
+        plain(ivory, { side: T.DoubleSide }),
+        0,
+        17.6,
+      ).rotation.x = -PI / 2;
+      for (const k of [-1, 1]) {
+        box(place, ivory, 0, 17.6, k * 36, 39, 0.2, 0.75);
+        for (const side of [-1, 1]) box(place, ivory, side * 19, 17.6, k * 44, 0.75, 0.2, 16);
+      }
+    }
     // Openwork screen on the two wings of the Hotel Uzbekistan.
     const hotel = group(scene, 0, 0, 0);
     for (const [ax, az, bx, bz] of [
@@ -618,15 +860,27 @@ const City = (() => {
     let lastTileX = Infinity,
       lastTileZ = Infinity;
     function visible(x, z) {
-      if (Math.hypot(x - lastTileX, z - lastTileZ) < 110) return;
+      stream.update(x, z, attach, release);
+      if (Math.hypot(x - lastTileX, z - lastTileZ) < 90) return;
       lastTileX = x;
       lastTileZ = z;
-      for (const part of [tower, stadium, palace, museum, hotel])
+      for (const part of [tower, stadium, palace, museum, hotel, nest, bazaar, milliy])
         part.visible = Math.hypot(part.position.x - x, part.position.z - z) < 2110;
+      const build = [];
       for (const tile of tiles) {
-        const inside = Math.hypot(tile.x - x, tile.z - z) < (low() ? 1740 : 2100);
-        if (inside && !tile.group) form(tile);
+        const inside = Math.hypot(tile.x - x, tile.z - z) < (low() ? 1540 : 1990);
+        if (inside && !tile.group) build.push(tile);
         if (tile.group) tile.group.visible = inside;
+      }
+      const dist = (t) => (t.x - x) ** 2 + (t.z - z) ** 2;
+      build.sort((a, b) => dist(a) - dist(b));
+      const end = performance.now() + 6;
+      for (const tile of build) {
+        form(tile);
+        if (performance.now() > end) {
+          lastTileX = Infinity;
+          break;
+        }
       }
     }
     function resize() {
@@ -661,18 +915,22 @@ const City = (() => {
         plume.position.z = 0.98 + 1.5 * plume.scale.y;
       }
       for (const plume of ghost.trails) plume.visible = false;
-      const fov = 56 + (menu ? 0 : Math.max(0, s.speed - 55) * 0.22);
+      const fpv = !menu && v.look.fpv;
+      plane.ship.visible = !fpv;
+      const fov = fpv
+        ? Flight.clamp(68 * v.look.zoom, 46, 100)
+        : 56 + (menu ? 0 : Math.max(0, s.speed - 55) * 0.22);
       if (Math.abs(camera.fov - fov) > 0.04) {
         camera.fov = fov;
         camera.updateProjectionMatrix();
       }
       const now = performance.now();
-      if (last && now - last < 1200 && quality > 0.64) {
+      if (last && now - last < 1200 && quality > 0.76) {
         total += now - last;
         samples++;
         if (samples >= 18) {
           if (total / samples > 55) {
-            quality *= 0.78;
+            quality = Math.max(0.74, quality * 0.84);
             resize();
           }
           samples = 0;
@@ -682,6 +940,7 @@ const City = (() => {
       last = now;
       gate.visible = hazard.visible = ghost.ship.visible = false;
       for (const d of dots) d.visible = false;
+      beacon.color.setHex(sin(t * 4) > 0.6 ? 0xfff5cb : 0xfa3114);
       if (menu) {
         const a = sin(t * 0.1) * 0.18 - 0.1;
         camera.position.set(428 + sin(a) * 780, 285 + 10 * cos(t * 0.28), -3775 + cos(a) * 780);
@@ -704,13 +963,20 @@ const City = (() => {
         plane.ship.rotateX(-0.49);
         plane.body.rotation.x = 0.018 * sin(t * 1.4);
       } else {
-        const dx = sin(s.yaw),
-          dz = -cos(s.yaw),
+        const orbit = s.yaw + v.look.yaw,
+          pitch = 0.464 + v.look.pitch,
+          dx = sin(orbit),
+          dz = -cos(orbit),
           y = alt + sin(t * 2) * 0.45;
         drone(plane, s.x, y, s.z, s.yaw, t, roll, wide ? 1.48 : 1.15);
-        camera.position.set(s.x - dx * 24, y + 12, s.z - dz * 24);
+        const radius = fpv ? 0 : 26.83 * v.look.zoom;
+        camera.position.set(
+          s.x - dx * radius * cos(pitch),
+          y + radius * sin(pitch),
+          s.z - dz * radius * cos(pitch),
+        );
         camera.rotation.order = "YXZ";
-        camera.rotation.set(-0.25, -s.yaw, -roll * 0.04, "YXZ");
+        camera.rotation.set(0.214 - pitch, -orbit, -roll * 0.04, "YXZ");
         if (rival && Math.hypot(s.x - rival.x, s.z - rival.z) > 6) {
           ghost.ship.visible = true;
           drone(ghost, rival.x, alt, rival.z, rival.yaw, t, 0, 1.3);
@@ -740,6 +1006,7 @@ const City = (() => {
         }
       }
       skybox.position.copy(camera.position);
+      backing.position.set(camera.position.x, -2, camera.position.z);
       visible(camera.position.x, camera.position.z);
       trafficTick(camera.position.x, camera.position.z, t);
       renderer.render(scene, camera);
@@ -747,28 +1014,32 @@ const City = (() => {
     return { render, resize, view };
   }
   // Software projection for Telegram WebViews without WebGL2.
-  function initLite(host, data, land) {
+  function initLite(host, data, stream) {
     const view = canvas(1),
       g = view.getContext("2d");
     host.replaceChildren(view);
-    const [x0, z0, x1, z1] = data.bounds;
+    function attach(tile) {
+      tile.surface = terrain(tile, 768).map;
+      tile.buildings.sort((p, q) => p[3] - q[3]);
+    }
     function resize() {
       view.width = innerWidth;
       view.height = innerHeight;
     }
     resize();
-    const homes = data.buildings.slice().sort((p, q) => p[3] - q[3]);
-    function render({ state: s, c, menu, t, alt, free, rival }) {
+
+    function render({ state: s, c, menu, t, alt, free, rival, look }) {
       const w = view.width,
         h = view.height,
         wide = w > h;
       const x = menu ? 428 : s.x,
         z = menu ? -3760 : s.z,
-        a = menu ? 0.4 + sin(t * 0.1) * 0.2 : s.yaw;
-      const scale = menu ? 1 : (Math.min(w / 500, h / 730) * 100) / alt;
+        a = menu ? 0.4 + sin(t * 0.1) * 0.2 : s.yaw + look.yaw;
+      stream.update(x, z, attach, () => {});
+      const scale = menu ? 1 : (Math.min(w / 500, h / 730) * 100) / (alt * look.zoom);
       const cx = w * (menu && wide ? 0.66 : 0.5),
         cy = h * (menu ? 0.52 : 0.78),
-        pitch = 0.68;
+        pitch = menu ? 0.68 : Flight.clamp(0.68 + 0.45 * look.pitch, 0.39, 1);
       const rx = (u, v) => cx + scale * ((u - x) * cos(a) + (v - z) * sin(a));
       const ry = (u, v) => cy + pitch * scale * ((v - z) * cos(a) - (u - x) * sin(a));
       g.fillStyle = "#93af9a";
@@ -777,27 +1048,32 @@ const City = (() => {
       g.translate(cx, cy);
       g.scale(scale, scale * pitch);
       g.rotate(-a);
-      g.drawImage(land.map, x0 - x, z0 - z, x1 - x0, z1 - z0);
+      for (const tile of stream.ready.values())
+        if (tile.surface) {
+          const [a, b, u, v] = tile.bounds;
+          g.drawImage(tile.surface, a - x, b - z, u - a, v - b);
+        }
       g.restore();
-      for (const p of homes) {
-        const xx = rx(p[2], p[3]),
-          zz = ry(p[2], p[3]);
-        if (xx < -120 || xx > w + 120 || zz < -110 || zz > h + 220) continue;
-        const high = Math.min(150, p[0]) * 0.55 * scale;
-        for (const pass of [0, 1]) {
-          g.beginPath();
-          for (let j = 2; j < p.length; j += 2)
-            g.lineTo(rx(p[j], p[j + 1]), ry(p[j], p[j + 1]) - high * pass);
-          g.closePath();
-          g.fillStyle = pass ? "#ece6cd" : "#586e78";
-          g.fill();
-          if (!pass) {
-            g.lineWidth = Math.min(20, high);
-            g.strokeStyle = "#72838a";
-            g.stroke();
+      for (const tile of stream.ready.values())
+        for (const p of tile.buildings) {
+          const xx = rx(p[2], p[3]),
+            zz = ry(p[2], p[3]);
+          if (xx < -120 || xx > w + 120 || zz < -110 || zz > h + 220) continue;
+          const high = Math.min(150, p[0]) * 0.55 * scale;
+          for (const pass of [0, 1]) {
+            g.beginPath();
+            for (let j = 2; j < p.length; j += 2)
+              g.lineTo(rx(p[j], p[j + 1]), ry(p[j], p[j + 1]) - high * pass);
+            g.closePath();
+            g.fillStyle = pass ? "#ece6cd" : "#586e78";
+            g.fill();
+            if (!pass) {
+              g.lineWidth = Math.min(20, high);
+              g.strokeStyle = "#72838a";
+              g.stroke();
+            }
           }
         }
-      }
       if (!menu && !free && s.gate < c.gates.length) {
         const [u, v] = c.gates[s.gate];
         g.setLineDash([6, 10]);
@@ -832,7 +1108,7 @@ const City = (() => {
       g.save();
       g.translate(cx, cy + sin(t * 2) * 3);
       g.scale(menu ? Math.min(3, w / 160) : 0.68, menu ? Math.min(2.4, w / 210) : 0.68);
-      if (menu) g.rotate(-0.28);
+      g.rotate(menu ? -0.28 : -look.yaw);
       for (let ax of [-42, 42])
         for (let az of [-32, 32]) {
           g.strokeStyle = "#102239";
@@ -876,71 +1152,19 @@ const City = (() => {
     return { render, resize, view, lite: true };
   }
 
-  function create(host, data) {
-    const land = terrain(data, low() ? 2560 : 3584);
-    const minimap = canvas(1050),
-      ctx = minimap.getContext("2d");
-    ctx.fillStyle = "#0b2431";
-    ctx.fillRect(0, 0, 1050, 1050);
-    const [x, z, r, b] = data.bounds;
-    ctx.scale(1050 / (r - x), 1050 / (b - z));
-    ctx.translate(-x, -z);
-    for (const [items, color] of [
-      [data.parks, "#165245"],
-      [data.water, "#1e7aab"],
-    ]) {
-      ctx.fillStyle = color;
-      for (const p of items) {
-        ctx.beginPath();
-        for (let i = 0; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]);
-        ctx.fill();
-      }
-    }
-    for (const [items, color] of [
-      [data.roads, "#4e687a"],
-      [data.streams, "#229ade"],
-    ]) {
-      ctx.strokeStyle = color;
-      for (const p of items) {
-        if (p[0] < 5) continue;
-        ctx.beginPath();
-        ctx.lineWidth = p[0];
-        for (let i = 1; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]);
-        ctx.stroke();
-      }
-    }
-    const high = data.buildings
-      .filter((p) => p[0] > 74)
-      .map((p) => {
-        let ax = Infinity,
-          az = Infinity,
-          bx = -Infinity,
-          bz = -Infinity;
-        for (let j = 2; j < p.length; j += 2) {
-          ax = Math.min(p[j], ax);
-          bx = Math.max(p[j], bx);
-          az = Math.min(p[j + 1], az);
-          bz = Math.max(p[j + 1], bz);
-        }
-        return [p[0], ax, bx, az, bz];
-      });
-    function safeAltitude(s, alt) {
-      for (const [h, x0, x1, z0, z1] of high) {
-        const d = Math.hypot(Math.max(0, x0 - s.x, s.x - x1), Math.max(0, z0 - s.z, s.z - z1));
-        if (d < 100 && alt < h + 15)
-          alt = Math.max(alt, h + 15 - Math.max(0, d - 36) * (h < 250 ? 2.3 : 5.3));
-      }
-      return alt;
-    }
-    const extras = { minimap, bounds: data.bounds, safeAltitude };
+  async function create(host, data, region) {
+    const stream = Atlas.stream(region),
+      minimap = Atlas.overview(region, data);
+    await stream.prime(428, -3000);
+    const extras = { minimap, bounds: region.bounds, safeAltitude: stream.safeAltitude, region };
     if (typeof T !== "undefined" && typeof WebGL2RenderingContext !== "undefined") {
       try {
-        return { ...init3D(host, data, land), ...extras };
+        return { ...init3D(host, data, stream), ...extras };
       } catch (e) {
         console.warn("WebGL2", e.message);
       }
     }
-    return { ...initLite(host, data, land), ...extras };
+    return { ...initLite(host, data, stream), ...extras };
   }
   return { create };
 })();

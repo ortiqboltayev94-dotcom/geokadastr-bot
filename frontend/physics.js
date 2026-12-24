@@ -3,6 +3,42 @@ const Flight = (() => {
   const HZ = 30,
     clamp = (x, a, b) => Math.max(a, Math.min(b, x));
   const offset = (s, g) => Math.atan2(g[0] - s.x, s.z - g[1]) - s.yaw;
+  const edges = new Map();
+  function setRegion(region) {
+    edges.clear();
+    for (const ring of region.rings)
+      for (let i = 1; i < ring.length; i++) {
+        const [a, b] = ring[i - 1],
+          [c, d] = ring[i];
+        for (
+          let band = Math.floor(Math.min(b, d) / 128);
+          band <= Math.floor(Math.max(b, d) / 128);
+          band++
+        ) {
+          if (!edges.has(band)) edges.set(band, []);
+          edges.get(band).push([a, b, c, d]);
+        }
+      }
+  }
+  function inside(x, z) {
+    let yes = false;
+    for (const [a, b, c, d] of edges.get(Math.floor(z / 128)) || []) {
+      if (b > z !== d > z && x < ((c - a) * (z - b)) / (d - b) + a) yes = !yes;
+    }
+    return yes;
+  }
+  function move(s) {
+    const x = s.x + (Math.sin(s.yaw) * s.speed) / HZ,
+      z = s.z - (Math.cos(s.yaw) * s.speed) / HZ;
+    if (inside(x, z)) {
+      s.x = x;
+      s.z = z;
+      return true;
+    }
+    s.yaw += Math.PI;
+    s.speed = 10;
+    return false;
+  }
   function initial(c) {
     const [x, z] = c.start,
       [gx, gz] = c.gates[0];
@@ -31,8 +67,7 @@ const Flight = (() => {
     if (turn) s.yaw += (turn * (brake ? 2.3 : 1.65)) / HZ;
     else if (Math.abs(delta) < 0.22) s.yaw += delta * 0.13;
     s.speed += ((brake ? 14 : boost ? 95 : 55) - s.speed) * 0.12;
-    s.x = clamp(s.x + (Math.sin(s.yaw) * s.speed) / HZ, -4100, 1500);
-    s.z = clamp(s.z - (Math.cos(s.yaw) * s.speed) / HZ, -4440, 1200);
+    move(s);
     if (c.obstacles.includes(i) && s.hit !== i) {
       const [px, pz] = c.gates[i - 1];
       if (Math.hypot(s.x - (px + gx) / 2, s.z - (pz + gz) / 2) < 31) {
@@ -46,6 +81,9 @@ const Flight = (() => {
       s.energy = Math.min(100, s.energy + 32);
     }
   }
-  return { HZ, initial, step, offset, clamp };
+  return { HZ, initial, step, offset, clamp, setRegion, inside, move };
 })();
-if (typeof module !== "undefined") module.exports = Flight;
+if (typeof module !== "undefined" && module.exports) {
+  Flight.setRegion(require("./region.json"));
+  module.exports = Flight;
+}

@@ -670,3 +670,196 @@ article {
     padding: 0 8px;
   }
 }
+#scene canvas {
+  touch-action: none;
+  cursor: grab;
+}
+#scene canvas.looking {
+  cursor: grabbing;
+}
+#viewButtons {
+  position: absolute;
+  left: var(--edge);
+  top: calc(var(--top) + 108px);
+  display: grid;
+  gap: 7px;
+}
+#viewButtons button {
+  gap: 6px;
+  font-size: 12px;
+  height: 39px;
+  padding: 0 10px;
+}
+#viewButtons svg {
+  width: 17px;
+  height: 17px;
+}
+#camMode[aria-pressed="true"],
+#resetLook.rotated {
+  background: #dfff56;
+  color: #0b2130;
+}
+#sectorStatus {
+  position: absolute;
+  left: 50%;
+  top: 41%;
+  transform: translateX(-50%);
+  background: #071629ca;
+  border-radius: 16px;
+  padding: 6px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+#picker {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  place-items: center;
+  background: #071527ed;
+  z-index: 9;
+  padding: var(--top) 14px var(--bottom);
+  touch-action: pan-y;
+}
+.mapPanel {
+  width: min(100%, 550px);
+  max-height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  touch-action: pan-y;
+}
+.mapHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.mapHead button {
+  font-size: 27px;
+}
+.mapPanel p {
+  margin: 10px 0;
+  color: #cddfef;
+  font-size: 14px;
+}
+#fullMap {
+  width: 100%;
+  cursor: crosshair;
+  border-radius: 16px;
+  border: 1px solid #b0e3ff33;
+  background: #07192d;
+}
+#sights {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  margin-bottom: 14px;
+}
+#sights button {
+  height: 32px;
+  font-size: 12px;
+  padding: 0 9px;
+}
+.mapPoint {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 10px 0;
+}
+#panorama {
+  font-weight: bold;
+  color: #9eedff;
+  font-size: 13px;
+  text-underline-offset: 3px;
+  padding: 5px 1px;
+}
+#sights button[aria-pressed="true"] {
+  border-color: var(--hot);
+  color: var(--hot);
+}
+#picked {
+  color: var(--hot);
+  font-weight: 700;
+  font-size: 14px;
+  text-align: center;
+  margin: 0;
+}
+#flyHere {
+  width: 100%;
+}
+@media (max-width: 420px) {
+  #viewButtons {
+    left: 8px;
+    top: calc(var(--top) + 124px);
+  }
+  #viewButtons button {
+    font-size: 11px;
+    padding: 0 7px;
+  }
+  #viewButtons svg {
+    width: 15px;
+  }
+  #home header .flex {
+    gap: 5px;
+  }
+  #home header button {
+    width: 36px;
+  }
+}
+@media (max-height: 525px) and (orientation: landscape) {
+  #viewButtons {
+    top: var(--top);
+  }
+  #viewButtons button {
+    height: 34px;
+  }
+  #picker {
+    padding: 6px;
+  }
+  .mapPanel {
+    width: 95%;
+    display: grid;
+    gap: 5px 12px;
+    grid-template-columns: min(43vw, 99vh) 1fr;
+    align-items: center;
+  }
+  #fullMap {
+    grid-column: 1;
+    grid-row: 1 / span 5;
+  }
+  .mapPanel p,
+  .mapPoint,
+  #sights {
+    margin: 0;
+  }
+  .mapPanel p {
+    font-size: 12px;
+  }
+  #sights button {
+    font-size: 11px;
+    height: 28px;
+  }
+  .mapHead h2 {
+    font-size: 18px;
+  }
+}
+
+@media (max-height: 490px) and (orientation: landscape) {
+  #viewButtons {
+    gap: 4px;
+  }
+  #viewButtons button {
+    height: 30px;
+    font-size: 10px;
+  }
+  .mapPanel {
+    grid-template-columns: min(39vw, 91vh) 1fr;
+  }
+  .mapPoint {
+    gap: 4px;
+  }
+  #sights button {
+    height: 25px;
+    padding: 0 6px;
+  }
+}

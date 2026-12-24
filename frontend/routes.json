@@ -55,5 +55,43 @@
       [190, -3650, "Teleminora yonida"]
     ],
     "obstacles": [2, 4, 6]
+  },
+  {
+    "name": "Chilonzor",
+    "level": "O‘rta",
+    "duration": 134,
+    "alt": 105,
+    "radius": 52,
+    "start": [-2327, 510],
+    "gates": [
+      [-2990, 819, "Magic City"],
+      [-3570, 1160, "Milliy bog‘"],
+      [-4260, 1750, "Bunyodkor shohko‘chasi"],
+      [-4760, 2400, "Chilonzor"],
+      [-5150, 3090, "Mirzo Ulug‘bek"],
+      [-5610, 3550, "Milliy stadion"],
+      [-6510, 3300, "G‘arbiy burilish"],
+      [-7250, 3020, "Farhod ko‘chasi"],
+      [-7588, 2936, "Farhod bozori"]
+    ],
+    "obstacles": [3, 6]
+  },
+  {
+    "name": "Sharqiy parvoz",
+    "level": "Uzoq",
+    "duration": 157,
+    "alt": 124,
+    "radius": 58,
+    "start": [5850, -1780],
+    "gates": [
+      [6740, -2100, "Sharq darvozasi"],
+      [7890, -1860, "Shahar manzarasi"],
+      [8780, -1280, "Yashnobod"],
+      [9850, -1550, "Sharqiy yo‘l"],
+      [10940, -1930, "Bog‘ tomon"],
+      [11840, -1770, "Yangi O‘zbekiston ko‘chasi"],
+      [13000, -1550, "Yangi O‘zbekiston bog‘i"]
+    ],
+    "obstacles": [2, 4]
   }
 ]

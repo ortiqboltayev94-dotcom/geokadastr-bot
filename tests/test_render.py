@@ -42,6 +42,7 @@ def test_render_start_and_retry(bot):
         assert client.get("/healthz").json() == {"ok": True}
         assert client.head("/").status_code == 200
         assert client.get("/game/app").status_code == 200
+        assert client.get("/game/tiles/0_-2").json()["buildings"]
         assert db.DB_PATH.is_file()
         assert client.post(HOOK_PATH, json={}).status_code == 403
         assert client.post(HOOK_PATH, headers={HEADER: "bad"}).status_code == 403
@@ -167,6 +168,7 @@ def test_game_link(bot, monkeypatch, text):
         link = urlsplit(method.reply_markup.inline_keyboard[0][0].web_app.url)
         q = parse_qs(link.query)
         assert link.path == "/game/app" and q["bot"] == ["TestGeoBot"]
+        assert q["v"] == ["gp2"]
         assert q.get("duel") == (
             ["abcdefgh12345678"] if text.startswith("/start gp_") else None
         )

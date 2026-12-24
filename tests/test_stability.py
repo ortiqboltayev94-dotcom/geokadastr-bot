@@ -1,3 +1,4 @@
+import gzip
 import hmac
 import io
 import json
@@ -48,9 +49,39 @@ def test_game_files(client):
     for path in main.ASSETS:
         assert client.get("/game/" + path).status_code == 200
     city = client.get("/game/tashkent.json").json()
-    assert len(city["buildings"]) > 10000 and len(city["roads"]) > 5000
+    assert len(city["roads"]) > 5000
+    region = client.get("/game/region.json").json()
+    assert region["region"] == 2216724
+    assert len(region["index"]) >= 200 and region["area"] > 600
+    assert client.get("/game/tiles/missing").status_code == 404
+    assert client.get("/game/tiles/0_-2").json()["buildings"]
     assert client.get("/game/case/today").status_code == 404
     assert client.post("/game/verdict", json={}).status_code == 405
+
+
+def test_map_bundle_integrity():
+    region = main.REGION
+    n = 0
+    for key, (_, _, length) in region["index"].items():
+        response = main.get_tile(key)
+        assert len(response.body) == length
+        assert response.headers["content-encoding"] == "gzip"
+        tile = json.loads(gzip.decompress(response.body))
+        assert tile.keys() == region["counts"].keys()
+        a, b = map(int, key.split("_"))
+        for feature in tile["buildings"]:
+            h, source, x, z = feature[:4]
+            assert 3 <= h <= 375 and source in (0, 1, 2)
+            assert len(feature) >= 8 and len(feature) % 2 == 0
+            # OSM ways are assigned before simplification. A corner on the
+            # neighbouring tile may become the first point of the new ring.
+            size = region["size"]
+            if (x // size, z // size) != (a, b):
+                xs, zs = feature[2::2], feature[3::2]
+                assert min(xs) <= (a + 1) * size and max(xs) >= a * size
+                assert min(zs) <= (b + 1) * size and max(zs) >= b * size
+        n += len(tile["buildings"])
+    assert n == region["counts"]["buildings"] and n > 280000
 
 
 def test_auth(client):
@@ -105,9 +136,9 @@ def test_ranked_flight(client, route):
     client.post(endpoint, json={**data, "controls": slow}, headers=signed(30))
     board = client.get("/game/api/board?course=" + str(route)).json()["items"]
     assert len(board) == 2 and board[0] == {"display": "test", "ticks": ticks}
-    assert client.get("/game/api/board?course=" + str((route + 1) % 3)).json() == {
-        "items": []
-    }
+    assert client.get(
+        "/game/api/board?course=" + str((route + 1) % len(COURSES))
+    ).json() == {"items": []}
     assert client.get("/game/api/challenge?code=" + "z" * 16).status_code == 404
 
 

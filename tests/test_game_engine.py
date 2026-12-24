@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from game_engine.race import COURSES, HZ, advance, initial, replay
+from game_engine.race import COURSES, HZ, REGION, advance, initial, inside, replay
 
 
 def drive(course, accelerator=4):
@@ -56,3 +56,39 @@ def test_browser_engine_matches_python():
     )
     for i, (controls, ticks) in enumerate(runs):
         assert replay(i, controls) == ticks
+
+
+def test_limits_and_course_coverage():
+    assert all(ring[0] == ring[-1] for ring in REGION["rings"])
+    assert inside(0, 0) and inside(15000, 6000) and inside(14700, -11000)
+    assert not inside(-32000, 0) and not inside(14500, -9200)
+    for course in COURSES:
+        for x, z, *_ in [course["start"], *course["gates"]]:
+            assert inside(x, z)
+            assert f"{x // REGION['size']}_{z // REGION['size']}" in REGION["index"]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js not installed")
+def test_flight_boundary_parity():
+    code = """
+    const f=require('./frontend/physics.js'), region=require('./frontend/region.json');
+    const result=[];
+    for (const ring of region.rings) for(const [x,z] of ring){
+      for(const d of [-2,2]) result.push(f.inside(x+d,z-d))
+    }
+    const s={x:0,z:0,yaw:0,speed:90};
+    let steps=0;while(steps++<6000 && f.move(s)){}
+    if(s.speed!==10 || s.yaw!==Math.PI || !f.inside(s.x,s.z))throw Error('border');
+    console.log(JSON.stringify(result));
+    """
+    actual = json.loads(
+        subprocess.check_output(
+            ["node", "-e", code], cwd=Path(__file__).resolve().parents[1], timeout=10
+        )
+    )
+    assert actual == [
+        inside(x + d, z - d)
+        for ring in REGION["rings"]
+        for x, z in ring
+        for d in (-2, 2)
+    ]

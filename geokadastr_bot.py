@@ -237,7 +237,7 @@ async def handle(message: types.Message, state: FSMContext):
                     params["bot"] = username
             except TelegramAPIError:
                 pass  # Solo play remains available while getMe is unavailable.
-            params["v"] = "gp1"
+            params["v"] = "gp2"
             button = InlineKeyboardButton(
                 text=tr(lang, "open"),
                 web_app=WebAppInfo(

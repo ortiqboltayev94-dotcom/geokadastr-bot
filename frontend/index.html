@@ -8,7 +8,7 @@
     />
     <meta name="theme-color" content="#091a30" />
     <title>GeoPoyga 3D · Toshkent</title>
-    <link rel="stylesheet" href="/game/race.css?v=1" />
+    <link rel="stylesheet" href="/game/race.css?v=2" />
     <script>
       if (/tgWebAppData/.test(location.hash)) {
         const sdk = document.createElement("script");
@@ -32,6 +32,10 @@
       <symbol id="compass" viewBox="0 0 24 24">
         <circle cx="12" cy="12" r="10" />
         <path d="m16 7-2 7-6 3 2-7Z" />
+      </symbol>
+      <symbol id="camera" viewBox="0 0 24 24">
+        <path d="M3 6h5l2-3h4l2 3h5v14H3z" />
+        <circle cx="12" cy="13" r="4" />
       </symbol>
       <symbol id="bolt" viewBox="0 0 24 24">
         <path d="M13 2 4 14h7l-1 8 10-13h-8Z" fill="currentColor" />
@@ -58,6 +62,9 @@
           <svg><use href="#pin" /></svg>TOSHKENT <b>3D</b>
         </div>
         <div class="flex">
+          <button id="mapHome" aria-label="Toshkent xaritasi" title="Toshkent xaritasi (M)">
+            <svg><use href="#pin" /></svg>
+          </button>
           <button id="rank" aria-label="Reyting">
             <svg><use href="#cup" /></svg></button
           ><button id="info" aria-label="Qo‘llanma">
@@ -112,6 +119,23 @@
         <div id="tank"><div id="energy"></div></div>
       </div>
       <div id="hint"></div>
+      <div id="viewButtons">
+        <button id="resetLook" title="Oldinga qarash (C)" aria-label="Kamerani oldinga qaytarish">
+          <svg><use href="#compass" /></svg><span id="degrees">360°</span>
+        </button>
+        <button
+          id="camMode"
+          aria-label="Dron kamerasidan ko‘rish"
+          title="Dron kamerasidan ko‘rish (V)"
+          aria-pressed="false"
+        >
+          <svg><use href="#camera" /></svg>FPV
+        </button>
+        <button id="mapFlight" title="Xarita (M)" aria-label="Xaritadan joy tanlash">
+          <svg><use href="#pin" /></svg>Xarita
+        </button>
+      </div>
+      <span id="sectorStatus" hidden>Xarita yuklanmoqda…</span>
       <div id="steer" class="ctrl">
         <button data-key="left" aria-label="Chapga">
           <svg class="flip"><use href="#next" /></svg>
@@ -133,6 +157,27 @@
         ><button data-key="down" aria-label="Pasayish">−</button>
       </div>
     </section>
+    <section id="picker" hidden>
+      <div class="mapPanel">
+        <div class="mapHead">
+          <div>
+            <small>ERKIN PARVOZ</small>
+            <h2>Toshkent</h2>
+          </div>
+          <button id="leaveMap" aria-label="Yopish">×</button>
+        </div>
+        <p>Xaritada parvoz boshlanadigan joyni bosing.</p>
+        <canvas id="fullMap" aria-label="Toshkent shahri chegarasi"></canvas>
+        <div class="mapPoint">
+          <div id="picked" role="status"></div>
+          <a id="panorama" hidden target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"
+            >Uzbekistan360 ↗</a
+          >
+        </div>
+        <div id="sights" aria-label="Manzillar"></div>
+        <button id="flyHere" class="primary">Shu yerdan uchish</button>
+      </div>
+    </section>
     <section id="overlay" hidden>
       <article role="dialog" aria-modal="true" aria-labelledby="heading">
         <small id="kicker"></small>
@@ -152,8 +197,9 @@
       ><span id="renderer"></span>
     </footer>
     <script defer src="/game/three.js?v=170"></script>
-    <script defer src="/game/physics.js?v=1"></script>
-    <script defer src="/game/city.js?v=1"></script>
-    <script defer src="/game/race.js?v=1"></script>
+    <script defer src="/game/physics.js?v=2"></script>
+    <script defer src="/game/atlas.js?v=2"></script>
+    <script defer src="/game/city.js?v=2"></script>
+    <script defer src="/game/race.js?v=2"></script>
   </body>
 </html>
