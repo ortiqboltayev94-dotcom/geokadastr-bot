@@ -1,26 +1,35 @@
 import asyncio
 import io
+import os
 import re
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from aiogram import Bot, Dispatcher, types, F
-from aiogram.types import (
-    BufferedInputFile,
-    InlineKeyboardMarkup,
-    InlineKeyboardButton,
-    WebAppInfo,
-)
+
+from aiogram import Bot, Dispatcher, F, types
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.memory import SimpleEventIsolation
-from config import BOT_TOKEN, ADMIN_IDS, FREE_DAILY_LIMIT, GAME_APP_URL
+from aiogram.types import (
+    BufferedInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    WebAppInfo,
+)
+
+import assistant_service
 import database
 import geo_utils as geo
-import assistant_service
-from bot_menu import tr, name, menu, prompt, LABELS, LANGS, GROUPS
-from exchange import read_vector, export, MAX_BYTES
-from survey import metric, parcel, check, split_frame
+from bot_menu import GROUPS, LABELS, LANGS, menu, name, prompt, tr
+from config import (
+    ADMIN_IDS,
+    BOT_TOKEN,
+    FREE_DAILY_LIMIT,
+    GAME_APP_URL,
+    RENDER_EXTERNAL_URL,
+)
+from exchange import MAX_BYTES, export, read_vector
 from parcel_report import report
+from survey import check, metric, parcel, split_frame
 
 dp = Dispatcher(events_isolation=SimpleEventIsolation())
 workers = asyncio.Semaphore(3)
@@ -288,8 +297,28 @@ async def handle(message: types.Message, state: FSMContext):
 async def main():
     if not BOT_TOKEN:
         raise RuntimeError("BOT_TOKEN topilmadi")
+    bot = Bot(token=BOT_TOKEN)
+    if RENDER_EXTERNAL_URL:
+        import uvicorn
+
+        from render_service import create_app
+
+        if os.getenv("IS_PULL_REQUEST") == "true":
+            raise RuntimeError("Preview muhitida Telegram webhook yoqilmaydi")
+        server = uvicorn.Server(
+            uvicorn.Config(
+                create_app(bot, dp, RENDER_EXTERNAL_URL),
+                host="0.0.0.0",
+                port=int(os.getenv("PORT", "10000")),
+                lifespan="on",
+            )
+        )
+        await server.serve()
+        if not server.started:
+            raise SystemExit(1)
+        return
     database.init_db()
-    await dp.start_polling(Bot(token=BOT_TOKEN))
+    await dp.start_polling(bot)
 
 
 if __name__ == "__main__":

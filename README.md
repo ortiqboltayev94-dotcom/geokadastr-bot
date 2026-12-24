@@ -1,5 +1,18 @@
 # GeoKadastr Bot — development-v2
 
+## Render Web Service
+
+1. GitHub repozitoriysini ulang. Render sozlamalarida `Branch` uchun `development-v2` ni tanlang. Loyiha repozitoriy ildizida. Python versiyasi `.python-version` orqali 3.12 ga sozlangan. Eski `PYTHON_VERSION` qiymati bu sozlamadan ustun keladi.
+2. `Build Command` maydoniga `python -m pip install -r requirements.txt`, `Start Command` maydoniga `python geokadastr_bot.py`, `Health Check Path` maydoniga `/healthz` kiriting.
+3. `Environment` bo‘limida `BOT_TOKEN` ni saqlang. Token oshkor bo‘lgan bo‘lsa, avval BotFather orqali yangilang. Bir tokenni bir vaqtda faqat bitta xizmatda ishlating. Bot boshqa webhook manziliga ulangan bo‘lsa, dastur uni o‘zgartirmay to‘xtaydi.
+4. Yangi deployni ishga tushiring. `Live` holatida xizmat manzilining `/healthz` sahifasi `{"ok":true}` qaytarishini tekshiring. Telegramda botning shaxsiy chatiga `/start` yuboring.
+
+Render bergan `RENDER_EXTERNAL_URL` mavjud bo‘lsa, bot `0.0.0.0:$PORT` da ishlaydi. Telegram webhook va Mini App avtomatik sozlanadi. `GAME_APP_URL` va `GAME_BASE_URL` bo‘sh bo‘lsa Mini App shu xizmatning `/game/app` manzilida ochiladi. Preview uchun jonli bot ishga tushirilmaydi.
+
+Render Free uyqu rejimidan chiqqanda birinchi javob kechikishi mumkin. Mahalliy SQLite bazalari uyqu, qayta ishga tushish yoki yangi deploy paytida yo‘qoladi. Doimiy ma’lumot kerak bo‘lsa, quyidagi disk sozlamalarini qo‘llang.
+
+## Kompyuterda ishga tushirish
+
 Python 3.12. Loyiha papkasida virtual muhit oching va faollashtiring.
 
 1. `python -m pip install -r requirements-dev.txt` (server uchun `requirements.txt`).
