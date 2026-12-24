@@ -25,7 +25,8 @@
     notice = 0,
     session = 0,
     hold = 0,
-    frame = 0;
+    frame = 0,
+    surge = 0;
   const isMobile = () => matchMedia("(pointer:coarse)").matches;
   const pressed = new Set(),
     pointers = new Map();
@@ -386,9 +387,7 @@
     const turn = Number(held("right")) - Number(held("left")),
       brake = held("brake"),
       boost = held("boost");
-    // Burilganda tezroq yotadi, tekislanganda yumshoq qaytadi (FPV fizikasi)
-    const rollTarget = turn * 1.15;
-    roll += (rollTarget - roll) * (turn !== 0 ? 0.14 : 0.08);
+    roll += (turn * 1.15 - roll) * (turn ? 0.14 : 0.08);
     const s = state;
     if (free) {
       s.elapsed++;
@@ -537,6 +536,8 @@
     const dt = Math.min(0.25, (now - stamp) / 1000);
     stamp = now;
     elapsed += dt;
+    const target = active() ? clamp((state.speed * 3.6 - 150) / 50, 0, 1) : 0;
+    surge += (target - surge) * (1 - Math.exp(-dt * 4));
     if (mode === "countdown") {
       if (elapsed >= hold) {
         change("play");
@@ -563,17 +564,11 @@
       return;
     }
     if ((mode !== "paused" && mode !== "results" && (!standby || now - frame >= 33)) || frame === 0) {
-      // Tezlikka qarab dinamik kamera masofasi (FPV speed feel)
-      const speedFactor = state ? Math.min(1, state.speed / 93) : 0;
-      const dynamicLook = {
-        ...look,
-        zoom: mode === "play" ? clamp(look.zoom + (look.fpv ? -0.1 : 0.18 * speedFactor), 0.72, 1.85) : look.zoom,
-      };
       city.render({
         state,
         c,
         menu: standby,
-        look: dynamicLook,
+        look: { ...look, zoom: look.zoom * (1 + 0.15 * surge) },
         free,
         t: elapsed,
         roll,
@@ -591,4 +586,157 @@
   $("prev").onclick = () => select(course - 1);
   $("nextRoute").onclick = () => select(course + 1);
   $("pauseBtn").onclick = pause;
-  $("reload").onclick = (
+  $("reload").onclick = () => location.reload();
+  $("mapHome").onclick = $("mapFlight").onclick = openMap;
+  $("resetLook").onclick = resetLook;
+  $("camMode").onclick = toggleView;
+  const controls = {
+    KeyQ: "west",
+    KeyE: "east",
+    KeyR: "raise",
+    KeyF: "lower",
+    ArrowLeft: "left",
+    KeyA: "left",
+    ArrowRight: "right",
+    KeyD: "right",
+    ArrowUp: "boost",
+    KeyW: "boost",
+    Space: "boost",
+    ArrowDown: "brake",
+    KeyS: "brake",
+    Equal: "up",
+    NumpadAdd: "up",
+    Minus: "down",
+    NumpadSubtract: "down",
+  };
+  document.addEventListener("keydown", (e) => {
+    if (e.repeat || !city) return;
+    if (mode === "map") {
+      if (["Escape", "KeyM"].includes(e.code)) $("leaveMap").click();
+      return;
+    }
+    if (e.code === "KeyM") {
+      openMap();
+      return;
+    }
+    if (e.code === "KeyV" && active()) {
+      toggleView();
+      return;
+    }
+    if (e.code === "KeyC" && active()) {
+      resetLook();
+      return;
+    }
+    if (mode === "home") {
+      if (e.code === "ArrowLeft") select(course - 1);
+      if (e.code === "ArrowRight") select(course + 1);
+      if (e.code === "Enter" && e.target === document.body) start();
+      return;
+    }
+    if (e.code === "KeyP" || e.code === "Escape") {
+      if (mode === "paused") $("dialogActions").firstElementChild.click();
+      else if (["play", "countdown"].includes(mode)) pause();
+      else if (mode !== "loading") home();
+      return;
+    }
+    if (controls[e.code] && ["play", "countdown"].includes(mode)) {
+      e.preventDefault();
+      pressed.add(controls[e.code]);
+    }
+  });
+  document.addEventListener("keyup", (e) => pressed.delete(controls[e.code]));
+  for (const b of document.querySelectorAll("[data-key]")) {
+    b.onpointerdown = (e) => {
+      e.preventDefault();
+      b.setPointerCapture(e.pointerId);
+      pointers.set(e.pointerId, b.dataset.key);
+      b.classList.add("held");
+    };
+    b.onlostpointercapture =
+      b.onpointerup =
+      b.onpointercancel =
+        (e) => {
+          pointers.delete(e.pointerId);
+          b.classList.remove("held");
+        };
+    b.oncontextmenu = (e) => e.preventDefault();
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) pause();
+  });
+  window.addEventListener("blur", () => {
+    clearControls();
+    pause();
+  });
+  window.addEventListener("resize", () => {
+    city?.resize();
+    frame = 0;
+  });
+  function error(text) {
+    $("loadText").textContent = text;
+    $("reload").hidden = false;
+    change("loading");
+  }
+  let watchdog = 0;
+  async function boot() {
+    // If anything in the start-up chain stalls, show a message instead of an endless loading screen.
+    watchdog = setTimeout(() => {
+      if (mode === "loading") error("Yuklash juda uzoq davom etdi. Internetni tekshirib, qayta yuklang.");
+    }, 45000);
+    const fetchJSON = async (path) => {
+      const ctrl = new AbortController(),
+        timer = setTimeout(() => ctrl.abort(), 20000);
+      try {
+        const r = await fetch("/game/" + path + ".json?v=2", { signal: ctrl.signal });
+        if (!r.ok) throw Error(path);
+        return await r.json();
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const [routes, map, region] = await Promise.all([
+      fetchJSON("routes"),
+      fetchJSON("tashkent"),
+      fetchJSON("region"),
+    ]);
+    Flight.setRegion(region);
+    courses = routes;
+    select(0);
+    $("loadText").textContent = "3D shahar tayyorlanmoqda…";
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    city = await City.create($("scene"), map, region);
+    setupCamera();
+    city.view.addEventListener("webglcontextlost", (e) => {
+      e.preventDefault();
+      pause();
+      error("3D tasvir uzildi. O‘yinni qayta yuklang.");
+    });
+    $("renderer").textContent = city.lite ? "Yengil rejim" : "";
+    if (location.hash.includes("tgWebAppData")) {
+      for (let i = 0; i < 45 && !tg(); i++) await new Promise((r) => setTimeout(r, 80));
+    }
+    try {
+      tg()?.ready();
+      tg()?.expand();
+      if (tg()?.isVersionAtLeast("7.7")) tg().disableVerticalSwipes();
+      tg()?.onEvent("deactivated", () => pause());
+    } catch {}
+    if (challenge) {
+      try {
+        opponent = await api("challenge?code=" + encodeURIComponent(challenge));
+        select(opponent.course);
+      } catch (e) {
+        $("best").textContent = e.message;
+      }
+    }
+    clearTimeout(watchdog);
+    change("home");
+    stamp = performance.now();
+    animate(stamp);
+  }
+  boot().catch((e) => {
+    clearTimeout(watchdog);
+    console.error(e);
+    error("O‘yin yuklanmadi. Internetni tekshirib, qayta urinib ko‘ring.");
+  });
+})();
