@@ -2,6 +2,7 @@ import os
 import re
 import math
 import zipfile
+from safe_files import unpack_shapes
 import requests
 import ezdxf
 import pandas as pd
@@ -9,6 +10,7 @@ import geopandas as gpd
 from io import BytesIO
 from PIL import Image, ImageDraw
 from pyproj import Transformer
+from functools import lru_cache
 from geographiclib.geodesic import Geodesic
 from shapely.geometry import Polygon, Point
 from geopy.geocoders import Nominatim
@@ -16,51 +18,81 @@ from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 
 
-def get_zones_by_lon(lon: float) -> dict:
-    """Uzunlik (Longitude) bo'yicha UTM va SK-42 zonalarini aniqlaydi."""
-    if lon < 66.0:
-        return {
-            "utm_epsg": "EPSG:32641",
-            "utm_name": "UTM Zone 41N",
-            "sk42_epsg": "EPSG:28411",
-            "sk42_name": "SK-42 (11-zona)"
-        }
-    else:
-        return {
-            "utm_epsg": "EPSG:32642",
-            "utm_name": "UTM Zone 42N",
-            "sk42_epsg": "EPSG:28412",
-            "sk42_name": "SK-42 (12-zona)"
-        }
+@lru_cache(maxsize=64)
+def projection(source, target):
+    return Transformer.from_crs(source, target, always_xy=True)
+
+
+def validate_point(lat, lon):
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise ValueError("Koordinata chegaradan tashqarida")
+    return lat, lon
+
+
+def get_zones_by_lon(lon):
+    if not 54 <= lon < 78:
+        raise ValueError("Hudud 40N–43N zonalaridan tashqarida")
+    z = int(lon // 6) + 31
+    return dict(
+        utm_epsg=f"EPSG:{32600 + z}",
+        utm_name=f"UTM Zone {z}N",
+        sk42_epsg=f"EPSG:{28400 + z - 30}",
+        sk42_name=f"SK-42 ({z - 30}-zona)",
+    )
 
 
 def convert_wgs_to_all(lat: float, lon: float) -> dict:
+    validate_point(lat, lon)
+    if not 0 <= lat <= 84:
+        raise ValueError("Shimoliy UTM talab qilinadi")
     zones = get_zones_by_lon(lon)
-    t_utm = Transformer.from_crs("EPSG:4326", zones["utm_epsg"], always_xy=True)
+    t_utm = projection("EPSG:4326", zones["utm_epsg"])
     utm_x, utm_y = t_utm.transform(lon, lat)
 
-    t_sk42 = Transformer.from_crs("EPSG:4326", zones["sk42_epsg"], always_xy=True)
+    t_sk42 = projection("EPSG:4326", zones["sk42_epsg"])
     sk_y_east, sk_x_north = t_sk42.transform(lon, lat)
 
     return {
-        "lat": lat, "lon": lon,
-        "utm_name": zones["utm_name"], "utm_x": utm_x, "utm_y": utm_y,
-        "sk42_name": zones["sk42_name"], "sk42_x": sk_x_north, "sk42_y": sk_y_east
+        "lat": lat,
+        "lon": lon,
+        "utm_name": zones["utm_name"],
+        "utm_x": utm_x,
+        "utm_y": utm_y,
+        "sk42_name": zones["sk42_name"],
+        "sk42_x": sk_x_north,
+        "sk42_y": sk_y_east,
     }
 
 
-def convert_metric_to_wgs(x: float, y: float, system: str = "utm", zone: int = 42) -> tuple[float, float]:
+def convert_metric_to_wgs(
+    x: float, y: float, system: str = "utm", zone: int = 42
+) -> tuple[float, float]:
+    if system.lower() not in ("utm", "sk42") or not (
+        math.isfinite(x) and math.isfinite(y)
+    ):
+        raise ValueError("Koordinata tizimi xato")
+    if system.lower() == "sk42" and 10 <= zone <= 13:
+        zone += 30
+    if not 40 <= zone <= 43:
+        raise ValueError("Zona xato")
     if system.lower() == "utm":
-        transformer = Transformer.from_crs(f"EPSG:326{zone}", "EPSG:4326", always_xy=True)
+        transformer = Transformer.from_crs(
+            f"EPSG:326{zone}", "EPSG:4326", always_xy=True
+        )
         lon, lat = transformer.transform(x, y)
     else:
-        transformer = Transformer.from_crs(f"EPSG:284{zone - 30}", "EPSG:4326", always_xy=True)
+        transformer = Transformer.from_crs(
+            f"EPSG:284{zone - 30}", "EPSG:4326", always_xy=True
+        )
         lon, lat = transformer.transform(y, x)
+    validate_point(lat, lon)
+    if not 0 <= lat <= 84 or abs(lon - (zone * 6 - 183)) > 3.02:
+        raise ValueError("Zona mos emas")
     return lat, lon
 
 
 def dd_to_dms(deg: float, is_lat: bool = True) -> str:
-    direction = ('N' if deg >= 0 else 'S') if is_lat else ('E' if deg >= 0 else 'W')
+    direction = ("N" if deg >= 0 else "S") if is_lat else ("E" if deg >= 0 else "W")
     deg = abs(deg)
     d = int(deg)
     m_float = (deg - d) * 60
@@ -72,41 +104,49 @@ def dd_to_dms(deg: float, is_lat: bool = True) -> str:
 def parse_dms_or_dd(text: str) -> tuple[float, float]:
     clean = text.strip()
     if "°" not in clean and "'" not in clean:
-        parts = [p.strip() for p in re.split(r'[,\s;]+', clean) if p.strip()]
+        parts = [p.strip() for p in re.split(r"[,\s;]+", clean) if p.strip()]
         if len(parts) == 2:
-            return float(parts[0]), float(parts[1])
+            return validate_point(float(parts[0]), float(parts[1]))
 
-    pattern = r'(\d+)[°\s]+(\d+)[\'\s]+([\d.]+)[\"”\s]*([NSEWnsew]?)'
+    pattern = r"(\d+)[°\s]+(\d+)[\'\s]+([\d.]+)[\"”\s]*([NSEWnsew]?)"
     matches = re.findall(pattern, clean)
     if len(matches) == 2:
         coords = []
         for d, m, s, hemi in matches:
+            if (
+                int(m) >= 60
+                or not 0 <= float(s) < 60
+                or (hemi and hemi.upper() not in ("NS" if not coords else "EW"))
+            ):
+                raise ValueError("DMS xato")
             val = float(d) + float(m) / 60.0 + float(s) / 3600.0
-            if hemi.upper() in ('S', 'W'):
+            if hemi.upper() in ("S", "W"):
                 val = -val
             coords.append(val)
-        return coords[0], coords[1]
+        return validate_point(*coords)
     raise ValueError("Koordinata formati noto'g'ri.")
 
 
 def calc_distance_azimuth(lat1: float, lon1: float, lat2: float, lon2: float) -> dict:
     geod = Geodesic.WGS84
     g = geod.Inverse(lat1, lon1, lat2, lon2)
-    az1 = g['azi1'] if g['azi1'] >= 0 else g['azi1'] + 360
-    az2 = g['azi2'] if g['azi2'] >= 0 else g['azi2'] + 360
+    az1 = g["azi1"] if g["azi1"] >= 0 else g["azi1"] + 360
+    az2 = g["azi2"] if g["azi2"] >= 0 else g["azi2"] + 360
     return {
-        "distance_m": g['s12'],
-        "distance_km": g['s12'] / 1000.0,
+        "distance_m": g["s12"],
+        "distance_km": g["s12"] / 1000.0,
         "forward_azimuth": az1,
-        "back_azimuth": az2
+        "back_azimuth": (az2 + 180) % 360,
     }
 
 
-def build_polygon_and_dxf(points_latlon: list[tuple[float, float]], file_path: str) -> dict:
+def build_polygon_and_dxf(
+    points_latlon: list[tuple[float, float]], file_path: str
+) -> dict:
     lonlat_pts = [(lon, lat) for lat, lon in points_latlon]
     poly = Polygon(lonlat_pts)
     if not poly.is_valid:
-        poly = poly.buffer(0)
+        raise ValueError("Poligon noto‘g‘ri")
 
     center_lon = poly.centroid.x
     zones = get_zones_by_lon(center_lon)
@@ -117,14 +157,16 @@ def build_polygon_and_dxf(points_latlon: list[tuple[float, float]], file_path: s
     area_sqm = gdf_utm.geometry.area.sum()
     perimeter_m = gdf_utm.geometry.length.sum()
 
-    doc = ezdxf.new('R2010')
+    doc = ezdxf.new("R2010")
     msp = doc.modelspace()
     utm_coords = list(gdf_utm.geometry.iloc[0].exterior.coords)
-    msp.add_lwpolyline(utm_coords, close=True, dxfattribs={'color': 1})
+    msp.add_lwpolyline(utm_coords, close=True, dxfattribs={"color": 1})
 
     for idx, (x, y) in enumerate(utm_coords[:-1], start=1):
-        msp.add_circle((x, y), radius=0.5, dxfattribs={'color': 3})
-        msp.add_text(f"N{idx}", dxfattribs={'height': 1.2, 'color': 2}).set_placement((x + 0.7, y + 0.7))
+        msp.add_circle((x, y), radius=0.5, dxfattribs={"color": 3})
+        msp.add_text(f"N{idx}", dxfattribs={"height": 1.2, "color": 2}).set_placement(
+            (x + 0.7, y + 0.7)
+        )
 
     doc.saveas(file_path)
 
@@ -135,43 +177,53 @@ def build_polygon_and_dxf(points_latlon: list[tuple[float, float]], file_path: s
         "perimeter_m": perimeter_m,
         "utm_name": zones["utm_name"],
         "points_count": len(points_latlon),
-        "gdf": gdf
+        "gdf": gdf,
     }
 
 
 def process_excel_batch(input_path: str, output_path: str) -> int:
     df = pd.read_excel(input_path)
     cols_lower = {c.lower().strip(): c for c in df.columns}
-    lat_col = next((cols_lower[k] for k in ['lat', 'latitude', 'kenglik', 'y'] if k in cols_lower), df.columns[0])
-    lon_col = next((cols_lower[k] for k in ['lon', 'lng', 'longitude', 'uzunlik', 'x'] if k in cols_lower), df.columns[1])
+    lat_col = next(
+        (cols_lower[k] for k in ["lat", "latitude", "kenglik", "y"] if k in cols_lower),
+        df.columns[0],
+    )
+    lon_col = next(
+        (
+            cols_lower[k]
+            for k in ["lon", "lng", "longitude", "uzunlik", "x"]
+            if k in cols_lower
+        ),
+        df.columns[1],
+    )
 
     utm_x_list, utm_y_list, sk_x_list, sk_y_list, zone_list = [], [], [], [], []
     for _, row in df.iterrows():
         res = convert_wgs_to_all(float(row[lat_col]), float(row[lon_col]))
-        utm_x_list.append(round(res['utm_x'], 3))
-        utm_y_list.append(round(res['utm_y'], 3))
-        sk_x_list.append(round(res['sk42_x'], 3))
-        sk_y_list.append(round(res['sk42_y'], 3))
-        zone_list.append(res['utm_name'])
+        utm_x_list.append(round(res["utm_x"], 3))
+        utm_y_list.append(round(res["utm_y"], 3))
+        sk_x_list.append(round(res["sk42_x"], 3))
+        sk_y_list.append(round(res["sk42_y"], 3))
+        zone_list.append(res["utm_name"])
 
-    df['Proyeksiya'] = zone_list
-    df['UTM_X_Easting'] = utm_x_list
-    df['UTM_Y_Northing'] = utm_y_list
-    df['SK42_X_Shimol'] = sk_x_list
-    df['SK42_Y_Sharq'] = sk_y_list
+    df["Proyeksiya"] = zone_list
+    df["UTM_X_Easting"] = utm_x_list
+    df["UTM_Y_Northing"] = utm_y_list
+    df["SK42_X_Shimol"] = sk_x_list
+    df["SK42_Y_Sharq"] = sk_y_list
     df.to_excel(output_path, index=False)
     return len(df)
 
 
 def generate_word_vedomost(gdf: gpd.GeoDataFrame, docx_path: str):
     if gdf.crs is None:
-        gdf.set_crs("EPSG:4326", inplace=True)
+        raise ValueError("CRS ko‘rsatilmagan")
     else:
         gdf = gdf.to_crs("EPSG:4326")
 
     poly = gdf.geometry.iloc[0]
-    if poly.geom_type == 'MultiPolygon':
-        poly = list(poly.geoms)[0]
+    if len(gdf) != 1 or poly.geom_type != "Polygon" or poly.interiors:
+        raise ValueError("Bitta sodda poligon kerak")
 
     zones = get_zones_by_lon(poly.centroid.x)
     gdf_utm = gdf.to_crs(zones["utm_epsg"])
@@ -185,20 +237,33 @@ def generate_word_vedomost(gdf: gpd.GeoDataFrame, docx_path: str):
     sk_coords = list(gdf_sk42.geometry.iloc[0].exterior.coords)[:-1]
 
     doc = Document()
-    title = doc.add_heading("YER UCHASTKASI BURCHAK NUQTALARI KATALOGI (VEDOMOST)", level=1)
+    title = doc.add_heading(
+        "YER UCHASTKASI BURCHAK NUQTALARI KATALOGI (VEDOMOST)", level=1
+    )
     title.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
     p_info = doc.add_paragraph()
     p_info.add_run("Koordinata tizimi: ").bold = True
     p_info.add_run(f"{zones['utm_name']} / {zones['sk42_name']}\n")
     p_info.add_run("Umumiy maydon: ").bold = True
-    p_info.add_run(f"{area_sqm:,.2f} m² ({area_sqm/100:,.2f} sotix | {area_sqm/10000:,.4f} ga)\n")
+    p_info.add_run(
+        f"{area_sqm:,.2f} m² ({area_sqm / 100:,.2f} sotix | {area_sqm / 10000:,.4f} ga)\n"
+    )
     p_info.add_run("Perimetri: ").bold = True
     p_info.add_run(f"{perimeter_m:,.2f} m")
 
-    table = doc.add_table(rows=1, cols=7)
-    table.style = 'Table Grid'
-    headers = ["№", "WGS84 Lat", "WGS84 Lon", "UTM X (m)", "UTM Y (m)", "SK-42 X (m)", "Tomon (m)"]
+    table = doc.add_table(rows=1, cols=8)
+    table.style = "Table Grid"
+    headers = [
+        "№",
+        "WGS84 Lat",
+        "WGS84 Lon",
+        "UTM X (m)",
+        "UTM Y (m)",
+        "SK-42 X (m)",
+        "SK-42 Y (m)",
+        "Tomon (m)",
+    ]
     for i, h in enumerate(headers):
         cell = table.rows[0].cells[i]
         cell.text = h
@@ -210,64 +275,74 @@ def generate_word_vedomost(gdf: gpd.GeoDataFrame, docx_path: str):
         ux, uy = utm_coords[i]
         sky, skx = sk_coords[i]
         next_lon, next_lat = wgs_coords[(i + 1) % n]
-        dist = calc_distance_azimuth(lat, lon, next_lat, next_lon)['distance_m']
+        dist = calc_distance_azimuth(lat, lon, next_lat, next_lon)["distance_m"]
 
         row_cells = table.add_row().cells
-        row_cells[0].text = f"N{i+1}"
+        row_cells[0].text = f"N{i + 1}"
         row_cells[1].text = f"{lat:.6f}"
         row_cells[2].text = f"{lon:.6f}"
         row_cells[3].text = f"{ux:.2f}"
         row_cells[4].text = f"{uy:.2f}"
         row_cells[5].text = f"{skx:.2f}"
-        row_cells[6].text = f"{dist:.2f}"
+        row_cells[6].text = f"{sky:.2f}"
+        row_cells[7].text = f"{dist:.2f}"
 
-    doc.add_paragraph("\nHujjat GeoKadastr Pro (@kadastr_geo_bot) tizimida avtomatik shakllantirildi.")
+    doc.add_paragraph(
+        "\nHujjat GeoKadastr Pro (@kadastr_geo_bot) tizimida avtomatik shakllantirildi."
+    )
     doc.save(docx_path)
 
 
 def read_any_spatial_file(file_path: str, temp_dir: str) -> gpd.GeoDataFrame:
     lower = file_path.lower()
-    if lower.endswith('.zip'):
-        with zipfile.ZipFile(file_path, 'r') as z:
-            z.extractall(temp_dir)
+    if lower.endswith(".zip"):
+        with zipfile.ZipFile(file_path, "r") as z:
+            unpack_shapes(z, temp_dir)
         for root, _, files in os.walk(temp_dir):
             for f in files:
-                if f.lower().endswith('.shp'):
+                if f.lower().endswith(".shp"):
                     return gpd.read_file(os.path.join(root, f))
         raise ValueError("ZIP arxiv ichidan .shp fayl topilmadi.")
-    elif lower.endswith('.kml'):
-        return gpd.read_file(file_path, driver='KML')
-    elif lower.endswith('.gpx'):
-        return gpd.read_file(file_path, layer='tracks')
+    elif lower.endswith(".kml"):
+        return gpd.read_file(file_path, driver="KML")
+    elif lower.endswith(".gpx"):
+        return gpd.read_file(file_path, layer="tracks")
     else:
         return gpd.read_file(file_path)
 
 
-def create_buffer_zone(lat: float, lon: float, radius_m: float, geojson_path: str, dxf_path: str) -> dict:
+def create_buffer_zone(
+    lat: float, lon: float, radius_m: float, geojson_path: str, dxf_path: str
+) -> dict:
     """Nuqta atrofida aniq metrli bufer (muhofaza) zonasi yaratadi."""
+    validate_point(lat, lon)
+    if not 0 <= lat <= 84:
+        raise ValueError("Shimoliy UTM talab qilinadi")
     zones = get_zones_by_lon(lon)
     gdf_pt = gpd.GeoDataFrame(index=[0], crs="EPSG:4326", geometry=[Point(lon, lat)])
     gdf_utm = gdf_pt.to_crs(zones["utm_epsg"])
-    gdf_utm['geometry'] = gdf_utm.geometry.buffer(radius_m, resolution=64)
+    gdf_utm["geometry"] = gdf_utm.geometry.buffer(radius_m, quad_segs=64)
 
     area_sqm = gdf_utm.geometry.area.sum()
     gdf_wgs = gdf_utm.to_crs("EPSG:4326")
     gdf_wgs.to_file(geojson_path, driver="GeoJSON")
 
-    doc = ezdxf.new('R2010')
+    doc = ezdxf.new("R2010")
     msp = doc.modelspace()
     coords = list(gdf_utm.geometry.iloc[0].exterior.coords)
-    msp.add_lwpolyline(coords, close=True, dxfattribs={'color': 5})
+    msp.add_lwpolyline(coords, close=True, dxfattribs={"color": 5})
     doc.saveas(dxf_path)
 
     return {
         "area_sqm": area_sqm,
         "area_ha": area_sqm / 10000.0,
-        "utm_name": zones["utm_name"]
+        "utm_name": zones["utm_name"],
     }
 
 
-def render_satellite_map(lat: float, lon: float, polygon_coords: list = None) -> BytesIO:
+def render_satellite_map(
+    lat: float, lon: float, polygon_coords: list = None
+) -> BytesIO:
     """Google Hybrid (Kosmik surat + yo'llar va joy nomlari) ni brauzer User-Agent bilan aniq yuklab chizadi."""
     zoom = 17
     if polygon_coords and len(polygon_coords) >= 3:
@@ -285,7 +360,7 @@ def render_satellite_map(lat: float, lon: float, polygon_coords: list = None) ->
 
     def deg2num(lt, ln, zm):
         lat_rad = math.radians(lt)
-        n = 2.0 ** zm
+        n = 2.0**zm
         xtile = (ln + 180.0) / 360.0 * n
         ytile = (1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n
         return xtile, ytile
@@ -295,8 +370,12 @@ def render_satellite_map(lat: float, lon: float, polygon_coords: list = None) ->
 
     grid_size = 3
     tile_px = 256
-    canvas = Image.new("RGB", (grid_size * tile_px, grid_size * tile_px), (230, 230, 230))
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    canvas = Image.new(
+        "RGB", (grid_size * tile_px, grid_size * tile_px), (230, 230, 230)
+    )
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    }
 
     for dx in range(-1, 2):
         for dy in range(-1, 2):
@@ -325,7 +404,12 @@ def render_satellite_map(lat: float, lon: float, polygon_coords: list = None) ->
         draw.line(pts_px + [pts_px[0]], fill=(255, 0, 110, 255), width=4)
     else:
         px, py = to_pixel(lat, lon)
-        draw.ellipse((px - 10, py - 10, px + 10, py + 10), fill=(255, 0, 85, 230), outline=(255, 255, 255, 255), width=3)
+        draw.ellipse(
+            (px - 10, py - 10, px + 10, py + 10),
+            fill=(255, 0, 85, 230),
+            outline=(255, 255, 255, 255),
+            width=3,
+        )
 
     mx, my = to_pixel(lat, lon)
     left = max(0, min(canvas.width - 700, int(mx - 350)))
@@ -353,7 +437,7 @@ def get_address_and_elevation(lat: float, lon: float) -> dict:
     try:
         resp = requests.get(
             f"https://api.open-meteo.com/v1/elevation?latitude={lat}&longitude={lon}",
-            timeout=5
+            timeout=5,
         )
         if resp.status_code == 200:
             data = resp.json()

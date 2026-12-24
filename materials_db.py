@@ -1,4 +1,3 @@
-import sqlite3
 from typing import Any, Dict, List, Optional
 
 from database import DB_PATH, get_connection

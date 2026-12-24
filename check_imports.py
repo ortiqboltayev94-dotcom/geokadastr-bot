@@ -57,10 +57,10 @@ for path in ROOT.rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     except SyntaxError as error:
         print(f"Sintaksis xato: {path}:{error.lineno}: {error.msg}")
-        continue
+        raise SystemExit(1)
     except UnicodeDecodeError as error:
         print(f"O'qish xatosi: {path}: {error}")
-        continue
+        raise SystemExit(1)
 
     relative_path = path.relative_to(ROOT)
     for node in ast.walk(tree):

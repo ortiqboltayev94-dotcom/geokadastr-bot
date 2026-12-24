@@ -52,8 +52,7 @@ def format_price_comparison(results: list[dict], query: str, scope_text: str) ->
             f"⚠️ Bu so‘rov bo‘yicha hozircha narxlar kiritilmagan."
         )
 
-    min_price = float(results[0]["price"])
-    currency = results[0]["currency"] or "UZS"
+    minimums = {}
     lines = [
         f"🏪 **Narxlar solishtiruvi: `{query}`**",
         f"• Hudud: {scope_text}",
@@ -62,9 +61,12 @@ def format_price_comparison(results: list[dict], query: str, scope_text: str) ->
 
     for idx, item in enumerate(results[:15], start=1):
         price = float(item["price"])
+        currency = item["currency"] or "UZS"
+        key=(item["material_name"].casefold(), item["unit"].casefold(), currency)
+        min_price=minimums.setdefault(key, price)
         diff = price - min_price
         pct = (diff / min_price * 100.0) if min_price > 0 else 0.0
-        badge = "🏆 Eng arzon" if idx == 1 else f"+{diff:,.0f} {currency} (+{pct:.1f}%)"
+        badge = "🏆 Eng arzon" if price == min_price else f"+{diff:,.0f} {currency} (+{pct:.1f}%)"
         phone_part = f" | 📞 `{item['phone']}`" if item.get("phone") else ""
         delivery_part = f"\n   • Yetkazib berish: {item['delivery_info']}" if item.get("delivery_info") else ""
         lines.append(

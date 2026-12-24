@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Kadastr Detektivi: AI bilan duel</title>
+  <title>Kadastr Detektivi: Geometrik duel</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css" />
@@ -83,7 +83,7 @@
       <span id="rankBadge" class="badge">Stajyor</span>
     </div>
     <div>
-      <span>Ball: <strong id="scoreVal">0</strong></span>
+      <span>Raund: <strong id="scoreVal">0</strong></span>
       <button onclick="cycleBasemap()">Xarita: <span id="basemapLabel">Esri World</span></button>
       <button onclick="toggleTheme()">Mavzu</button>
       <button onclick="loadCase('daily')">Kunlik</button>
@@ -91,6 +91,7 @@
     </div>
   </div>
 
+  <div id="error" role="alert"></div>
   <div class="tabs">
     <button id="tabInvestigate" class="tab-btn active" onclick="switchTab('investigate')">1. Tergov</button>
     <button id="tabDuel" class="tab-btn" onclick="switchTab('duel')">2. Duel</button>
@@ -105,7 +106,7 @@
   <!-- 1-BOSQICH: TERGOV -->
   <div id="panelInvestigate" class="card">
     <p id="storyText" class="story">Yuklanmoqda...</p>
-    <div><strong>Dalillar (har biri -30 ball):</strong></div>
+    <div><strong>Dalillar (ochilmagan har bir dalil uchun +30 ball):</strong></div>
     <div id="cluesButtons" class="row"></div>
 
     <div class="row" style="margin-top: 14px;">
@@ -166,7 +167,28 @@
   if (tg) { tg.expand(); }
 
   let currentCase = null;
-  let totalScore = 0;
+  const byId = id => document.getElementById(id);
+  async function api(path, body) {
+    if (!tg?.initData) throw new Error("O‘yinni Telegram bot orqali oching.");
+    const res = await fetch(API_BASE + "/game/" + path, {
+      method: body ? "POST" : "GET",
+      headers: {"Content-Type":"application/json","X-Telegram-Init-Data":tg.initData},
+      body: body && JSON.stringify(body)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Ma’lumotni tekshiring.");
+    return data;
+  }
+  window.addEventListener("unhandledrejection", event => {
+    event.preventDefault();
+    byId("error").textContent = event.reason?.message || "Ulanish xatosi";
+  });
+  function show(id, text) {
+    byId("error").textContent = "";
+    byId(id).style.display = "block";
+    byId(id).textContent = text;
+  }
+  let generation=0;
   let unlockedClues = [];
   let drawnLayer = null;
 
@@ -193,10 +215,11 @@
   map.getPane("cadastreGridPane").style.zIndex = 350;
   map.getPane("cadastreGridPane").style.pointerEvents = "none";
 
-  const cadastreOverlayGrid = L.gridLayer({
+  const Grid=L.GridLayer.extend({createTile(coords){return this.options.render(coords);}});
+  const cadastreOverlayGrid = new Grid({
     pane: "cadastreGridPane",
     maxZoom: 22,
-    createTile: function (coords) {
+    render: function (coords) {
       const tile = document.createElement("div");
       if (coords.z >= 18) {
         tile.style.border = "1px solid rgba(0, 229, 255, 0.22)";
@@ -210,9 +233,9 @@
     },
   }).addTo(map);
 
-  const gridBaseLayer = L.gridLayer({
+  const gridBaseLayer = new Grid({
     maxZoom: 22,
-    createTile: function (coords) {
+    render: function (coords) {
       const tile = document.createElement("div");
       tile.style.border = "1px dashed rgba(0, 229, 255, 0.3)";
       tile.style.fontSize = "10px";
@@ -297,6 +320,8 @@
   }
 
   async function loadCase(mode = "daily") {
+    currentCase=null;
+    const seq=++generation;
     unlockedClues = [];
     extraLayer.clearLayers();
     drawnItems.clearLayers();
@@ -304,8 +329,13 @@
     document.getElementById("verdictResult").style.display = "none";
     document.getElementById("duelResult").style.display = "none";
 
-    const res = await fetch(`${API_BASE}/game/case/today?mode=${mode}`);
-    currentCase = await res.json();
+    const next=await api("case/today?mode="+mode);
+    if(seq!==generation) return;
+    currentCase=next;
+    byId("error").textContent="";
+    byId("scoreVal").textContent=next.points;
+    if(next.state.verdict) renderVerdict(next.state.verdict);
+    if(next.state.saved) byId("rankBadge").textContent=next.state.saved.rank;
     document.getElementById("storyText").textContent = currentCase.story;
 
     parcelLayer.clearLayers();
@@ -333,134 +363,64 @@
 
   async function unlockClue(clueId, btn) {
     if (unlockedClues.includes(clueId) || !currentCase) return;
-    const res = await fetch(`${API_BASE}/game/clue/unlock`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ case_id: currentCase.case_id, clue_id: clueId }),
-    });
-    const data = await res.json();
+    const active=currentCase;
+    const {data}=await api("clue/unlock",{case_id:active.case_id,clue_id:clueId});
+    if(active!==currentCase) return;
     unlockedClues.push(clueId);
-    totalScore = Math.max(0, totalScore - 30);
-    document.getElementById("scoreVal").textContent = totalScore;
-    btn.disabled = true;
+    btn.disabled=true;
+    if(data.geojson) extraLayer.addData(data.geojson);
+    const detail=data.geojson ? "" : " A: "+data.parcel_a_doc_m2+" m², B: "+data.parcel_b_doc_m2+" m²";
+    show("verdictResult",data.description+detail);
+  }
 
-    if (data.data && data.data.geojson) {
-      extraLayer.addData(data.data.geojson);
-    }
-    const box = document.getElementById("verdictResult");
-    box.style.display = "block";
-    box.innerHTML = `<strong>Dalil ochildi:</strong> ${data.data.description || ""} <pre style="white-space:pre-wrap;margin:6px 0 0;">${JSON.stringify(data.data, null, 2)}</pre>`;
+  function renderVerdict(r) {
+    show("verdictResult", (r.verdict_correct ? "To‘g‘ri" : "Noto‘g‘ri")+
+      ". Javob: "+r.true_winner+", "+r.true_dispute_area_m2+" m². Ball: "+r.subtotal_score);
   }
 
   async function submitVerdict() {
-    if (!currentCase) return;
-    const winner = document.getElementById("winnerSelect").value;
-    const estArea = parseFloat(document.getElementById("areaInput").value || "0");
-
-    const res = await fetch(`${API_BASE}/game/verdict`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        case_id: currentCase.case_id,
-        winner,
-        estimated_dispute_area_m2: estArea,
-        unlocked_clues: unlockedClues,
-      }),
-    });
-    const r = await res.json();
-    totalScore += r.subtotal_score || 0;
-    document.getElementById("scoreVal").textContent = totalScore;
-
-    const box = document.getElementById("verdictResult");
-    box.style.display = "block";
-    box.innerHTML = `
-      <div><strong>Hukm:</strong> ${r.verdict_correct ? "To'g'ri!" : "Noto'g'ri"} (Asl haqiqat: <strong>${r.true_winner}</strong>)</div>
-      <div><strong>Haqiqiy tortishuv maydoni:</strong> ${r.true_dispute_area_m2} m² (xato: ${r.area_error_pct}%)</div>
-      <div><strong>Qo'shilgan ball:</strong> +${r.subtotal_score}</div>
-    `;
+    const active=currentCase;
+    if(!active) return;
+    const r=await api("verdict",{case_id:active.case_id,winner:byId("winnerSelect").value,
+      estimated_dispute_area_m2:byId("areaInput").valueAsNumber});
+    if(active!==currentCase) return;
+    byId("scoreVal").textContent=r.points;
+    renderVerdict(r);
   }
 
   async function checkDuel() {
-    if (!currentCase) return;
-    if (!drawnLayer) {
-      alert("Avval xaritada ko'pburchak chizing!");
-      return;
-    }
-    const geojson = drawnLayer.toGeoJSON().geometry;
-    const targetParcel = document.getElementById("duelParcel").value;
-    const mode = document.getElementById("duelMode").value;
-
-    const res = await fetch(`${API_BASE}/game/duel/check`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        case_id: currentCase.case_id,
-        target_parcel: targetParcel,
-        mode,
-        geometry: geojson,
-      }),
-    });
-    const r = await res.json();
-    totalScore += r.score_delta || 0;
-    document.getElementById("scoreVal").textContent = totalScore;
-
-    const box = document.getElementById("duelResult");
-    box.style.display = "block";
-    box.innerHTML = `
-      <div><strong>Natija:</strong> ${r.explanation || ""}</div>
-      <div style="margin-top:4px;font-size:12px;color:var(--muted);">
-        Kesishma: ${r.overlap_area_m2} m² | Bo'shliq: ${r.gap_area_m2} m² | Maydon farqi: ${r.area_diff_pct}% | +${r.score_delta} ball
-      </div>
-    `;
+    const active=currentCase;
+    if(!active) return;
+    if(!drawnLayer || !drawnItems.hasLayer(drawnLayer)) return alert("Poligon chizing");
+    const r=await api("duel/check",{case_id:active.case_id,target_parcel:byId("duelParcel").value,
+      mode:byId("duelMode").value,geometry:drawnLayer.toGeoJSON(9).geometry});
+    if(active!==currentCase) return;
+    byId("scoreVal").textContent=r.points;
+    show("duelResult",r.explanation);
   }
 
   async function saveAndShare() {
-    if (!currentCase) return;
-    const headers = { "Content-Type": "application/json" };
-    if (tg && tg.initData) {
-      headers["X-Telegram-Init-Data"] = tg.initData;
-    } else {
-      headers["X-Dev-User-Id"] = "1001";
-      headers["X-Dev-Username"] = "detektiv_sinov";
-    }
-
-    const res = await fetch(`${API_BASE}/game/score`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        case_id: currentCase.case_id,
-        score: totalScore,
-        mode: currentCase.mode,
-      }),
-    });
-    const saved = await res.json();
-    if (saved.total_score !== undefined) {
-      totalScore = saved.total_score;
-      document.getElementById("scoreVal").textContent = totalScore;
-      document.getElementById("rankBadge").textContent = saved.rank || "Stajyor";
-    }
-
-    const shareText = `Men bugun ${totalScore} ball oldim`;
-    if (tg && tg.switchInlineQuery) {
-      tg.switchInlineQuery(shareText, ["users", "groups"]);
-    } else if (navigator.clipboard) {
-      navigator.clipboard.writeText(shareText);
-      alert(`Ulashish matni nusxalandi: "${shareText}"`);
-    }
+    const active=currentCase;
+    if(!active) return;
+    const saved=await api("score",{case_id:active.case_id});
+    if(active!==currentCase) return;
+    byId("rankBadge").textContent=saved.rank;
+    const msg="Raund: "+saved.score_added+" ball. Jami: "+saved.total_score;
+    show("duelResult",msg);
+    if(tg.isVersionAtLeast("6.7")) tg.openTelegramLink("https://t.me/share/url?url="+encodeURIComponent(location.origin+"/game/app")+"&text="+encodeURIComponent(msg));
+    else if(navigator.clipboard) await navigator.clipboard.writeText(msg);
   }
 
   async function loadLeaderboard() {
-    const res = await fetch(`${API_BASE}/game/leaderboard`);
-    const data = await res.json();
-    const tbody = document.getElementById("boardBody");
-    tbody.innerHTML = "";
-    (data.items || []).forEach((item) => {
-      const tr = document.createElement("tr");
-      tr.innerHTML = `<td>${item.position}</td><td>${item.username}</td><td>${item.rank}</td><td>${item.streak_days}k</td><td><strong>${item.total_score}</strong></td>`;
-      tbody.appendChild(tr);
-    });
+    const {items}=await api("leaderboard");
+    const body=byId("boardBody");
+    body.replaceChildren();
+    for(const item of items) {
+      const row=body.insertRow();
+      for(const value of [item.position,item.username,item.rank,item.streak_days,item.total_score])
+        row.insertCell().textContent=value;
+    }
   }
-
   loadCase("daily");
 </script>
 </body>

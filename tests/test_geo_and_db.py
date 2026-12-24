@@ -1,5 +1,3 @@
-import os
-import pytest
 import database
 from geo_utils import (
     calc_distance_azimuth,

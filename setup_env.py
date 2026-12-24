@@ -1,4 +1,4 @@
-import os
+from getpass import getpass
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -21,13 +21,13 @@ def main() -> None:
     current_token = existing.get("BOT_TOKEN") or existing.get("TOKEN") or ""
     current_gemini = existing.get("GEMINI_API_KEY") or ""
 
-    bot_token = input(
+    bot_token = getpass(
         f"BOT_TOKEN kiriting [{'mavjud' if current_token else 'bo‘sh'}]: "
     ).strip().strip('"').strip("'")
     if not bot_token:
         bot_token = current_token
 
-    gemini_key = input(
+    gemini_key = getpass(
         f"GEMINI_API_KEY kiriting [{'mavjud' if current_gemini else 'ixtiyoriy'}]: "
     ).strip().strip('"').strip("'")
     if not gemini_key:

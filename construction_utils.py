@@ -164,11 +164,11 @@ def calc_polygon_area_utm(points_latlon: List[Tuple[float, float]]) -> dict:
     if len(points_latlon) < 3:
         raise ValueError("Kamida 3 ta nuqta kiriting.")
 
-    lon = points_latlon[0][1]
-    epsg = "EPSG:32641" if lon < 66.0 else "EPSG:32642"
+    from geo_utils import get_zones_by_lon
     poly = Polygon([(p[1], p[0]) for p in points_latlon])
     if not poly.is_valid:
-        poly = poly.buffer(0)
+        raise ValueError("Poligon noto‘g‘ri")
+    epsg=get_zones_by_lon(poly.centroid.x)["utm_epsg"]
 
     gdf_utm = gpd.GeoDataFrame(index=[0], crs="EPSG:4326", geometry=[poly]).to_crs(epsg)
     area_m2 = float(gdf_utm.geometry.area.iloc[0])

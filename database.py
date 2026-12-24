@@ -1,7 +1,20 @@
 import sqlite3
 from datetime import date
 
-DB_PATH = "geokadastr.db"
+from config import DB_PATH
+from contextlib import contextmanager
+
+
+@contextmanager
+def get_connection(db_path=None):
+    conn = sqlite3.connect(db_path or DB_PATH, timeout=5)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA foreign_keys=ON")
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def init_db():
@@ -20,11 +33,8 @@ def init_db():
             total_requests INTEGER DEFAULT 0
         )
     """)
-    # Agar eski bazada phone ustuni bo'lmasa, avtomatik qo'shadi
-    try:
+    if "phone" not in {r[1] for r in c.execute("PRAGMA table_info(users)")}:
         c.execute("ALTER TABLE users ADD COLUMN phone TEXT DEFAULT ''")
-    except sqlite3.OperationalError:
-        pass
     conn.commit()
     conn.close()
 
@@ -33,12 +43,11 @@ def register_user(user_id: int, full_name: str, username: str):
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
     today = str(date.today())
-    c.execute("SELECT user_id FROM users WHERE user_id = ?", (user_id,))
-    if not c.fetchone():
-        c.execute(
-            "INSERT INTO users (user_id, full_name, username, last_date) VALUES (?, ?, ?, ?)",
-            (user_id, full_name, username or "", today)
-        )
+    c.execute(
+        """INSERT INTO users (user_id,full_name,username,last_date) VALUES (?,?,?,?)
+        ON CONFLICT(user_id) DO UPDATE SET full_name=excluded.full_name, username=excluded.username""",
+        (user_id, full_name, username or "", today),
+    )
     conn.commit()
     conn.close()
 
@@ -46,15 +55,32 @@ def register_user(user_id: int, full_name: str, username: str):
 def get_user(user_id: int) -> dict:
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
-    c.execute("SELECT user_id, full_name, phone, lang, is_vip, daily_count, last_date, total_requests FROM users WHERE user_id = ?", (user_id,))
+    c.execute(
+        "SELECT user_id, full_name, phone, lang, is_vip, daily_count, last_date, total_requests FROM users WHERE user_id = ?",
+        (user_id,),
+    )
     row = c.fetchone()
     conn.close()
     if not row:
-        return {"user_id": user_id, "full_name": "", "phone": "", "lang": "", "is_vip": 0, "daily_count": 0, "last_date": str(date.today()), "total_requests": 0}
+        return {
+            "user_id": user_id,
+            "full_name": "",
+            "phone": "",
+            "lang": "",
+            "is_vip": 0,
+            "daily_count": 0,
+            "last_date": str(date.today()),
+            "total_requests": 0,
+        }
     return {
-        "user_id": row[0], "full_name": row[1], "phone": row[2] or "",
-        "lang": row[3] or "", "is_vip": row[4], "daily_count": row[5],
-        "last_date": row[6], "total_requests": row[7]
+        "user_id": row[0],
+        "full_name": row[1],
+        "phone": row[2] or "",
+        "lang": row[3] or "",
+        "is_vip": row[4],
+        "daily_count": row[5],
+        "last_date": row[6],
+        "total_requests": row[7],
     }
 
 
@@ -83,33 +109,21 @@ def set_vip(user_id: int, status: int = 1):
 
 
 def check_and_increment_limit(user_id: int, free_limit: int = 5) -> tuple[bool, int]:
-    user = get_user(user_id)
-    today = str(date.today())
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-
-    daily = user["daily_count"] if user["last_date"] == today else 0
-
-    if user["is_vip"] == 1:
-        c.execute(
-            "UPDATE users SET daily_count = ?, last_date = ?, total_requests = total_requests + 1 WHERE user_id = ?",
-            (daily + 1, today, user_id)
+    today = date.today().isoformat()
+    with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM users WHERE user_id=?", (user_id,)).fetchone()
+        if not row:
+            return False, 0
+        count = row["daily_count"] if row["last_date"] == today else 0
+        if not row["is_vip"] and count >= free_limit:
+            return False, 0
+        conn.execute(
+            """UPDATE users SET daily_count=?,last_date=?,total_requests=total_requests+1
+                        WHERE user_id=?""",
+            (count + 1, today, user_id),
         )
-        conn.commit()
-        conn.close()
-        return True, -1
-
-    if daily >= free_limit:
-        conn.close()
-        return False, 0
-
-    c.execute(
-        "UPDATE users SET daily_count = ?, last_date = ?, total_requests = total_requests + 1 WHERE user_id = ?",
-        (daily + 1, today, user_id)
-    )
-    conn.commit()
-    conn.close()
-    return True, free_limit - (daily + 1)
+        return True, -1 if row["is_vip"] else free_limit - count - 1
 
 
 def get_stats() -> dict:
@@ -129,7 +143,7 @@ def get_stats() -> dict:
         "total_users": total_users,
         "active_today": active_today,
         "vip_users": vip_users,
-        "total_reqs": total_reqs
+        "total_reqs": total_reqs,
     }
 
 

@@ -9,6 +9,7 @@ import re
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+from safe_files import check_archive, unpack_shapes
 from typing import Any
 
 import ezdxf
@@ -43,98 +44,13 @@ def detect_utm_zone_from_coords(lon: float, lat: float) -> tuple[int, bool]:
     return zone, lat >= 0.0
 
 
-def utm_to_wgs84(x: float, y: float, zone: int, north: bool = True) -> tuple[float, float]:
-    a = 6378137.0
-    f = 1.0 / 298.257223563
-    k0 = 0.9996
-    e2 = f * (2.0 - f)
-    ep2 = e2 / (1.0 - e2)
-    e1 = (1.0 - math.sqrt(1.0 - e2)) / (1.0 + math.sqrt(1.0 - e2))
+def utm_to_wgs84(x,y,zone,north=True):
+    from geo_utils import projection
+    return projection((32600 if north else 32700)+zone,4326).transform(x,y,errcheck=True)
 
-    xx = x - 500000.0
-    yy = y - (10000000.0 if not north else 0.0)
-    m = yy / k0
-    mu = m / (
-        a
-        * (
-            1.0
-            - e2 / 4.0
-            - 3.0 * e2 * e2 / 64.0
-            - 5.0 * (e2 ** 3) / 256.0
-        )
-    )
-    phi1 = (
-        mu
-        + (3.0 * e1 / 2.0 - 27.0 * (e1 ** 3) / 32.0) * math.sin(2.0 * mu)
-        + (21.0 * (e1 ** 2) / 16.0 - 55.0 * (e1 ** 4) / 32.0) * math.sin(4.0 * mu)
-        + (151.0 * (e1 ** 3) / 96.0) * math.sin(6.0 * mu)
-    )
-    sin1 = math.sin(phi1)
-    cos1 = math.cos(phi1)
-    tan1 = math.tan(phi1)
-    n1 = a / math.sqrt(1.0 - e2 * sin1 * sin1)
-    r1 = a * (1.0 - e2) / ((1.0 - e2 * sin1 * sin1) ** 1.5)
-    t1 = tan1 * tan1
-    c1 = ep2 * cos1 * cos1
-    d = xx / (n1 * k0)
-
-    lat_rad = phi1 - (n1 * tan1 / r1) * (
-        d * d / 2.0
-        - (5.0 + 3.0 * t1 + 10.0 * c1 - 4.0 * c1 * c1 - 9.0 * ep2) * (d ** 4) / 24.0
-        + (61.0 + 90.0 * t1 + 298.0 * c1 + 45.0 * t1 * t1 - 252.0 * ep2 - 3.0 * c1 * c1)
-        * (d ** 6)
-        / 720.0
-    )
-    lon0_rad = math.radians((zone - 1) * 6 - 180 + 3)
-    lon_rad = lon0_rad + (
-        d
-        - (1.0 + 2.0 * t1 + c1) * (d ** 3) / 6.0
-        + (5.0 - 2.0 * c1 + 28.0 * t1 - 3.0 * c1 * c1 + 8.0 * ep2 + 24.0 * t1 * t1)
-        * (d ** 5)
-        / 120.0
-    ) / cos1
-    return math.degrees(lon_rad), math.degrees(lat_rad)
-
-
-def wgs84_to_utm(lon: float, lat: float, zone: int, north: bool = True) -> tuple[float, float]:
-    a = 6378137.0
-    f = 1.0 / 298.257223563
-    k0 = 0.9996
-    e2 = f * (2.0 - f)
-    ep2 = e2 / (1.0 - e2)
-    phi = math.radians(lat)
-    lam = math.radians(lon)
-    lam0 = math.radians((zone - 1) * 6 - 180 + 3)
-    s = math.sin(phi)
-    c = math.cos(phi)
-    n = a / math.sqrt(1.0 - e2 * s * s)
-    t = math.tan(phi) ** 2
-    cc = ep2 * c * c
-    aa = c * (lam - lam0)
-    m = a * (
-        (1.0 - e2 / 4.0 - 3.0 * e2 * e2 / 64.0 - 5.0 * (e2 ** 3) / 256.0) * phi
-        - (3.0 * e2 / 8.0 + 3.0 * e2 * e2 / 32.0 + 45.0 * (e2 ** 3) / 1024.0) * math.sin(2.0 * phi)
-        + (15.0 * e2 * e2 / 256.0 + 45.0 * (e2 ** 3) / 1024.0) * math.sin(4.0 * phi)
-        - (35.0 * (e2 ** 3) / 3072.0) * math.sin(6.0 * phi)
-    )
-    x = k0 * n * (
-        aa
-        + (1.0 - t + cc) * (aa ** 3) / 6.0
-        + (5.0 - 18.0 * t + t * t + 72.0 * cc - 58.0 * ep2) * (aa ** 5) / 120.0
-    ) + 500000.0
-    y = k0 * (
-        m
-        + n
-        * math.tan(phi)
-        * (
-            aa * aa / 2.0
-            + (5.0 - t + 9.0 * cc + 4.0 * cc * cc) * (aa ** 4) / 24.0
-            + (61.0 - 58.0 * t + t * t + 600.0 * cc - 330.0 * ep2) * (aa ** 6) / 720.0
-        )
-    )
-    if not north:
-        y += 10000000.0
-    return x, y
+def wgs84_to_utm(lon,lat,zone,north=True):
+    from geo_utils import projection
+    return projection(4326,(32600 if north else 32700)+zone).transform(lon,lat,errcheck=True)
 
 
 def _transform_coords(geom: dict[str, Any], fn) -> dict[str, Any]:
@@ -272,7 +188,7 @@ def parse_shp_zip_bytes(data: bytes) -> list[dict[str, Any]]:
         with open(zip_path, "wb") as f:
             f.write(data)
         with zipfile.ZipFile(zip_path, "r") as zf:
-            zf.extractall(tmpdir)
+            unpack_shapes(zf,tmpdir)
 
         shp_files: list[str] = []
         for root, _, files in os.walk(tmpdir):
@@ -376,6 +292,7 @@ def parse_kml_bytes(data: bytes) -> list[dict[str, Any]]:
 
 def parse_kmz_bytes(data: bytes) -> list[dict[str, Any]]:
     with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+        check_archive(zf)
         kml_names = [n for n in zf.namelist() if n.lower().endswith(".kml")]
         if not kml_names:
             raise ValueError("KMZ arxiv ichida .kml fayl topilmadi.")

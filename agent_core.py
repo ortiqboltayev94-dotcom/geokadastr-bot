@@ -10,9 +10,10 @@ from typing import Any, Callable, Dict, List, Optional
 
 from google import genai
 from google.genai import types
-from google.genai.errors import APIError
 
 import geo_utils
+from pathlib import Path
+from uuid import uuid4
 
 # =========================================================
 # LOG SOZLAMALARI
@@ -217,7 +218,8 @@ class CadastreToolRegistry:
     - get_cadastre_workflow_guide: amaliy kadastr/toposyomka/hujjat tartibi
     """
 
-    def __init__(self, rag: NormativeRAG):
+    def __init__(self, rag: NormativeRAG, *, workspace=None):
+        self.workspace=workspace
         self.rag = rag
 
     def search_normative_docs(
@@ -321,7 +323,11 @@ class CadastreToolRegistry:
         except ImportError:
             return {"ok": False, "error": "pypdf kutubxonasi o'rnatilmagan."}
 
-        if not file_paths:
+        # Only application-bound, per-user workspaces may supply PDF files.
+        if not getattr(self,"workspace",None):
+            return {"ok":False,"error":"Shaxsiy ish papkasi ajratilmagan."}
+        root=Path(self.workspace).resolve()
+        if not file_paths or len(file_paths)>20 or any(not Path(f).resolve().is_relative_to(root) or Path(f).suffix.lower()!=".pdf" for f in file_paths):
             return {"ok": False, "error": "PDF fayl yo'li berilmagan."}
 
         try:
@@ -340,7 +346,7 @@ class CadastreToolRegistry:
                     added_pages += 1
 
             base_dir = os.path.dirname(file_paths[0]) or "."
-            out_path = os.path.join(base_dir, f"result_{int(time.time())}.pdf")
+            out_path = os.path.join(base_dir, f"result_{uuid4().hex}.pdf")
             with open(out_path, "wb") as f_out:
                 writer.write(f_out)
 
@@ -741,7 +747,7 @@ class CadastreAIAgent:
                         )
                         continue
                     else:
-                        logger.warning(f"❌ OpenAI 429 — barcha urinishlar tugadi.")
+                        logger.warning("❌ OpenAI 429 — barcha urinishlar tugadi.")
                         return None
                 elif status in (401, 403):
                     logger.error(f"❌ OpenAI {status} — kalit noto'g'ri yoki ruxsat yo'q.")
@@ -880,7 +886,7 @@ class CadastreAIAgent:
                 tool_parts: List[types.Part] = []
                 for fc in function_calls:
                     fc_args = dict(fc.args) if fc.args else {}
-                    logger.info(f"🔧 Tool chaqirildi: {fc.name}({fc_args})")
+                    logger.info(f"🔧 Tool chaqirildi: {fc.name}")
                     tool_res = self.tools.execute(fc.name, fc_args)
                     tool_parts.append(
                         types.Part.from_function_response(
@@ -945,7 +951,7 @@ def create_agent(
 Agar siz Telegram bot ishlatayotgan bo'lsangiz, handler quyidagicha bo'lishi kerak:
 
 ```python
-from cadastre_agent import create_agent
+from agent_core import create_agent
 
 agent = create_agent(
     gemini_api_key=os.getenv("GEMINI_API_KEY"),

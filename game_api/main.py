@@ -1,43 +1,48 @@
-import sys
+import time
+from collections import OrderedDict
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Dict, Any, List, Optional
-
-from fastapi import FastAPI, Depends, HTTPException, Query
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
-
-ROOT_DIR = Path(__file__).resolve().parent.parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
-
-from game_engine.case_generator import generate_case, GeneratedCase, wgs84_to_meters
+from typing import Dict, Any, Literal
+from fastapi import FastAPI, Depends, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field, ConfigDict, model_validator
+from game_engine.case_generator import generate_case, wgs84_to_meters
 from game_engine.validator import validate_duel_polygon
-from game_api.db import init_db, save_score, get_leaderboard
+from game_api.db import init_db, save_score, get_leaderboard, round_state
 from game_api.auth import get_current_user
 
-FRONTEND_FILE = ROOT_DIR / "frontend" / "index.html"
-
-app = FastAPI(
-    title="Kadastr Detektivi: AI bilan duel — API",
-    version="0.2.0",
-)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-ACTIVE_CASES: Dict[str, GeneratedCase] = {}
+FRONTEND_FILE = Path(__file__).resolve().parents[1] / "frontend" / "index.html"
 
 
-@app.on_event("startup")
-def on_startup() -> None:
+@asynccontextmanager
+async def lifespan(app):
     init_db()
-    daily = generate_case(mode="daily")
-    ACTIVE_CASES[daily.case_id] = daily
+    yield
+
+
+app = FastAPI(title="Kadastr Detektivi", version="0.3.0", lifespan=lifespan)
+buckets = OrderedDict()
+
+
+@app.middleware("http")
+async def limits(request: Request, call_next):
+    key = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    start, count = buckets.pop(key, (now, 0))
+    if now - start >= 60:
+        start, count = now, 0
+    buckets[key] = (start, count + 1)
+    if len(buckets) > 4096:
+        buckets.popitem(last=False)
+    if count >= 120:
+        return JSONResponse({"detail": "Biroz kuting"}, 429)
+    if request.method == "POST":
+        size = request.headers.get("content-length", "")
+        if not size.isdecimal() or len(size) > 6 or int(size) > 65536:
+            return JSONResponse({"detail": "So‘rov hajmi noto‘g‘ri"}, 413)
+    result = await call_next(request)
+    result.headers["Cache-Control"] = "no-store"
+    return result
 
 
 @app.get("/game/app")
@@ -114,64 +119,96 @@ def _explain_validation_human(res_dict: Dict[str, Any]) -> str:
     )
 
 
-class ClueRequest(BaseModel):
-    case_id: str
-    clue_id: str
+class RoundRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    case_id: str = Field(
+        pattern=r"^(DAILY-[0-9]{4}-[0-9]{2}-[0-9]{2}|PRAC-[0-9]{6,9})$"
+    )
 
 
-class VerdictRequest(BaseModel):
-    case_id: str
-    winner: str = Field(..., pattern="^(A|B|BOTH_WRONG)$")
-    estimated_dispute_area_m2: float = Field(..., ge=0.0)
-    unlocked_clues: List[str] = Field(default_factory=list)
+class ClueRequest(RoundRequest):
+    clue_id: Literal["old_boundary", "doc_areas", "conflict_zone"]
 
 
-class DuelCheckRequest(BaseModel):
-    case_id: str
-    target_parcel: str = Field("A", pattern="^(A|B)$")
-    mode: str = Field("clean", pattern="^(clean|trick)$")
-    geometry: Dict[str, Any]
+class VerdictRequest(RoundRequest):
+    winner: Literal["A", "B", "BOTH_WRONG"]
+    estimated_dispute_area_m2: float = Field(ge=0, le=1e9)
 
 
-class ScoreSaveRequest(BaseModel):
-    case_id: str
-    score: int = Field(..., ge=0)
-    mode: str = Field("daily", pattern="^(daily|practice)$")
+class Geometry(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    type: Literal["Polygon"]
+    coordinates: list[list[tuple[float, float]]] = Field(min_length=1, max_length=1)
+
+    @model_validator(mode="after")
+    def check_ring(self):
+        ring = self.coordinates[0]
+        if (
+            not 4 <= len(ring) <= 512
+            or ring[0] != ring[-1]
+            or any(not (66 < x < 67 and 38 < y < 40) for x, y in ring)
+        ):
+            raise ValueError("Chizma chegaralari noto‘g‘ri")
+        return self
+
+
+class DuelCheckRequest(RoundRequest):
+    target_parcel: Literal["A", "B"] = "A"
+    mode: Literal["clean", "trick"] = "clean"
+    geometry: Geometry
+
+
+def restore(case_id):
+    case = (
+        generate_case("practice", custom_seed=int(case_id[5:]))
+        if case_id.startswith("PRAC-")
+        else generate_case("daily")
+    )
+    if case.case_id != case_id:
+        raise HTTPException(409, "Yangi kun uchun raundni yangilang")
+    return case
+
+
+def points(state):
+    return state.get("verdict", {}).get("subtotal_score", 0) + state.get("duel", 0)
 
 
 @app.get("/game/case/today")
 def get_today_case(
-    mode: str = Query("daily", pattern="^(daily|practice)$"),
-    seed: Optional[int] = Query(default=None),
-) -> Dict[str, Any]:
-    case = generate_case(mode=mode, custom_seed=seed)
-    ACTIVE_CASES[case.case_id] = case
-    payload = case.to_public_payload()
-    payload["story"] = _build_story_text(case.story_context)
-    return payload
+    mode: Literal["daily", "practice"] = "daily", user=Depends(get_current_user)
+):
+    case = generate_case(mode)
+    with round_state(user["id"], case.case_id, create=True) as (state, _):
+        return dict(
+            **case.to_public_payload(),
+            story=_build_story_text(case.story_context),
+            state=state,
+            points=points(state),
+        )
 
 
 @app.post("/game/clue/unlock")
-def unlock_clue(req: ClueRequest) -> Dict[str, Any]:
-    case = ACTIVE_CASES.get(req.case_id)
-    if not case:
-        raise HTTPException(status_code=404, detail="Case topilmadi")
-    if req.clue_id not in case.clues:
-        raise HTTPException(status_code=400, detail="Noto'g'ri dalil ID")
-    return {
-        "case_id": req.case_id,
-        "clue_id": req.clue_id,
-        "cost": 30,
-        "data": case.clues[req.clue_id],
-    }
+def unlock_clue(req: ClueRequest, user=Depends(get_current_user)):
+    case = restore(req.case_id)
+    with round_state(user["id"], req.case_id) as (state, _):
+        clues = state.setdefault("clues", [])
+        if req.clue_id not in clues:
+            if "verdict" in state:
+                raise HTTPException(409, "Hukm chiqarilgan")
+            clues.append(req.clue_id)
+        return {"data": case.clues[req.clue_id]}
 
 
 @app.post("/game/verdict")
-def submit_verdict(req: VerdictRequest) -> Dict[str, Any]:
-    case = ACTIVE_CASES.get(req.case_id)
-    if not case:
-        raise HTTPException(status_code=404, detail="Case topilmadi")
+def verdict(req: VerdictRequest, user=Depends(get_current_user)):
+    case = restore(req.case_id)
+    with round_state(user["id"], req.case_id) as (state, _):
+        if "verdict" not in state:
+            state["verdict"] = evaluate(req, case, len(state.get("clues", [])))
+        return dict(**state["verdict"], points=points(state))
 
+
+def evaluate(req, case, used_count):
     truth = case.truth
     verdict_correct = req.winner == truth.winner
     verdict_points = 300 if verdict_correct else 0
@@ -189,7 +226,6 @@ def submit_verdict(req: VerdictRequest) -> Dict[str, Any]:
     else:
         area_points = 0
 
-    used_count = len(set(req.unlocked_clues))
     unused_clues = max(0, 3 - used_count)
     clue_bonus = unused_clues * 30
     subtotal = verdict_points + area_points + clue_bonus
@@ -211,19 +247,25 @@ def submit_verdict(req: VerdictRequest) -> Dict[str, Any]:
 
 
 @app.post("/game/duel/check")
-def check_duel(req: DuelCheckRequest) -> Dict[str, Any]:
-    case = ACTIVE_CASES.get(req.case_id)
-    if not case:
-        raise HTTPException(status_code=404, detail="Case topilmadi")
+def check_duel(req: DuelCheckRequest, user=Depends(get_current_user)):
+    case = restore(req.case_id)
+    with round_state(user["id"], req.case_id) as (state, _):
+        if "saved" in state:
+            raise HTTPException(409, "Natija saqlangan")
+        result = evaluate_duel(req, case)
+        state["duel"] = max(state.get("duel", 0), result["score_delta"])
+        return dict(**result, points=points(state))
 
+
+def evaluate_duel(req, case):
     drawn_poly = wgs84_to_meters(
-        req.geometry,
+        req.geometry.model_dump(),
         offset_x=case.truth.offset_x,
         offset_y=case.truth.offset_y,
     )
 
-    feat_a = case.public_geojson["features"][0]["geometry"]
-    feat_b = case.public_geojson["features"][1]["geometry"]
+    feat_a = case.clues["old_boundary"]["geojson"]["features"][0]["geometry"]
+    feat_b = case.clues["old_boundary"]["geojson"]["features"][1]["geometry"]
     poly_a = wgs84_to_meters(feat_a, case.truth.offset_x, case.truth.offset_y)
     poly_b = wgs84_to_meters(feat_b, case.truth.offset_x, case.truth.offset_y)
 
@@ -244,21 +286,23 @@ def check_duel(req: DuelCheckRequest) -> Dict[str, Any]:
 
 
 @app.post("/game/score")
-def post_score(
-    req: ScoreSaveRequest,
-    user: Dict[str, Any] = Depends(get_current_user),
-) -> Dict[str, Any]:
-    user_id = int(user["id"])
-    username = str(user.get("username") or f"detektiv_{user_id}")
-    return save_score(
-        user_id=user_id,
-        username=username,
-        case_id=req.case_id,
-        score=req.score,
-        mode=req.mode,
-    )
+def post_score(req: RoundRequest, user=Depends(get_current_user)):
+    case = restore(req.case_id)
+    with round_state(user["id"], req.case_id) as (state, conn):
+        if "verdict" not in state:
+            raise HTTPException(409, "Avval hukm chiqaring")
+        if "saved" not in state:
+            state["saved"] = save_score(
+                conn,
+                user["id"],
+                user.get("username") or "Detektiv",
+                case.case_id,
+                points(state),
+                case.mode,
+            )
+        return state["saved"]
 
 
 @app.get("/game/leaderboard")
-def leaderboard(limit: int = Query(10, ge=1, le=50)) -> Dict[str, Any]:
-    return {"items": get_leaderboard(limit=limit)}
+def leaderboard(user=Depends(get_current_user)):
+    return {"items": get_leaderboard()}
