@@ -54,4 +54,6 @@ export {
   CircleGeometry,
   GridHelper,
   ACESFilmicToneMapping,
+  PMREMGenerator,
+  EquirectangularReflectionMapping,
 } from "three";
