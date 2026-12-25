@@ -70,11 +70,15 @@ const City = (() => {
   }
 
   // GLTFLoader + ixtiyoriy DRACOLoader yaratish (vendor/ ichida mavjud bo'lsa)
-  function createGLTFLoader() {
-    const Loader = (typeof T !== "undefined" && T.GLTFLoader) || window.GLTFLoader;
-    if (!Loader) return null;
+  function createGLTFLoader(lib) {
+    const root = lib || window.THREE || {};
+    const Loader = root.GLTFLoader || (window.THREE && window.THREE.GLTFLoader) || window.GLTFLoader;
+    if (!Loader) {
+      console.warn("[GeoPoyga] GLTFLoader topilmadi — index.html ga GLTFLoader qo'shilmagan.");
+      return null;
+    }
     const loader = new Loader();
-    const Draco = (typeof T !== "undefined" && T.DRACOLoader) || window.DRACOLoader;
+    const Draco = root.DRACOLoader || (window.THREE && window.THREE.DRACOLoader) || window.DRACOLoader;
     if (Draco && typeof loader.setDRACOLoader === "function") {
       try {
         const draco = new Draco();
@@ -1473,7 +1477,7 @@ const City = (() => {
     }
 
     // GLTFLoader + DRACOLoader (assets/buildings/*.glb va assets/model.glb uchun)
-    const gltfLoader = createGLTFLoader();
+    const gltfLoader = createGLTFLoader(T);
     const landmarkStates = new Map();
     const loadedLandmarkMats = [];
 
@@ -1528,8 +1532,8 @@ const City = (() => {
             dirtyShadow = true;
           },
           undefined,
-          () => {
-            // Fayl topilmasa yoki xato bo'lsa, eski fallback jim ishlayveradi
+          (err) => {
+            console.warn("[GeoPoyga] Bino yuklanmadi:", item.file, err && (err.message || err));
             landmarkStates.set(item.id, { failed: true });
           },
         );
