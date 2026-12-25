@@ -18,7 +18,7 @@ const City = (() => {
   }
   const low = () => Math.min(innerWidth, innerHeight) < 600;
   const isNest = (p) => p[0] === 195 && Math.abs(p[2] + 2321) < 102 && Math.abs(p[3] + 41) < 44;
-  function terrain(data, size) {
+  function terrain(data, size, buildWater = false) {
     const c = canvas(size),
       g = c.getContext("2d", { willReadFrequently: true }),
       random = rng(2026 + data.bounds[0] * 713 + data.bounds[1]);
@@ -44,6 +44,7 @@ const City = (() => {
         tree(p[i] + random() * 9, p[i + 1] + random() * 9);
       }
     }
+    Surface.drawBase(g, data);
     // Scatter foliage inside mapped woods and green spaces.
     for (const p of data.parks) {
       let l = r,
@@ -153,6 +154,8 @@ const City = (() => {
       g.arc(t[0], t[1], t[2], 0, TAU);
       g.fill();
     }
+    Surface.illuminate(g, data);
+    if (!buildWater) return { map: c, trees };
     // Water and streams on a half-size transparent layer for the reflective water surface.
     const half = size >> 1,
       wc = canvas(half),
@@ -284,7 +287,8 @@ const City = (() => {
     scene.fog = new T.FogExp2(0xc4d9e8, 0.00075);
     const sun = new T.DirectionalLight(0xfff1dc, 2.4);
     sun.position.set(110, 170, -84);
-    scene.add(new T.HemisphereLight(0xdceeff, 0x5d6e58, 1.35), sun);
+    const skyLight = new T.HemisphereLight(0xdceeff, 0x5d6e58, 1.35);
+    scene.add(skyLight, sun);
     function mesh(parent, shape, material, x = 0, y = 0, z = 0) {
       const m = new T.Mesh(shape, material);
       m.position.set(x, y, z);
@@ -298,24 +302,35 @@ const City = (() => {
       t.colorSpace = T.SRGBColorSpace;
       return t;
     };
-    const skyTex = texture(sky());
+    const skyTex = texture(sky()),
+      dusk = texture(Surface.nightSky(rng(152)));
     const skybox = mesh(
       scene,
       new T.SphereGeometry(5400, 40, 32),
-      plain(0xffffff, { side: T.BackSide, map: skyTex, fog: false, depthWrite: false, toneMapped: false }),
+      plain(0xffffff, {
+        side: T.BackSide,
+        map: skyTex,
+        fog: false,
+        depthWrite: false,
+        toneMapped: false,
+      }),
     );
     skybox.renderOrder = -2;
-    skyTex.mapping = T.EquirectangularReflectionMapping;
+    // Sky is a regular UV texture in the skybox, while PMREM supplies the reflective water.
+    const lighting = skyTex.clone();
+    lighting.mapping = T.EquirectangularReflectionMapping;
     const pmrem = new T.PMREMGenerator(renderer);
-    scene.environment = pmrem.fromEquirectangular(skyTex).texture;
+    scene.environment = pmrem.fromEquirectangular(lighting).texture;
     pmrem.dispose();
+    lighting.dispose();
+    const horizon = Surface.landscape(data);
     const backing = mesh(
       scene,
-      new T.PlaneGeometry(9000, 9000),
-      plain(0x98ac8c, { depthWrite: false }),
-      0,
-      -2,
-      0,
+      new T.PlaneGeometry(40960, 36864),
+      plain(0xffffff, { map: texture(horizon.map), depthWrite: false, toneMapped: false }),
+      4096,
+      -1,
+      2048,
     );
     backing.rotation.x = -PI / 2;
     backing.renderOrder = -1;
@@ -347,7 +362,11 @@ const City = (() => {
     }
     const roofMap = texture(topSheet);
     roofMap.wrapS = roofMap.wrapT = T.RepeatWrapping;
+    const litWindows = texture(Surface.windows(rng(501), 32, 32));
+    litWindows.wrapS = litWindows.wrapT = T.RepeatWrapping;
+    litWindows.repeat.set(0.25, 0.125);
     const walls = new T.MeshStandardMaterial({
+      emissiveMap: litWindows,
       color: 0xffffff,
       vertexColors: true,
       map: windows,
@@ -369,14 +388,15 @@ const City = (() => {
     const tiles = new Set(),
       streets = new Map();
     function attach(data) {
-      const land = terrain(data, low() ? 896 : 1408),
+      Surface.prepare(data);
+      const land = terrain(data, low() ? 896 : 1408, true),
         [x, z, r, b] = data.bounds;
       const tex = texture(land.map);
       tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
       data.ground = mesh(
         scene,
         new T.PlaneGeometry(r - x, b - z),
-        plain(0xffffff, { map: tex }),
+        plain(0xffffff, { map: tex, toneMapped: false }),
         (x + r) / 2,
         0,
         (z + b) / 2,
@@ -461,7 +481,14 @@ const City = (() => {
         i,
         lime.setHex([0xffffff, 0x28354b, 0xffae1b, 0xf6fafb, 0xf44b20, 0x3977b5][i % 6]),
       );
-    scene.add(traffic);
+    const signals = new T.InstancedMesh(
+      new T.BoxGeometry(1.8, 0.67, 1.5),
+      plain(0xffffff, { toneMapped: false }),
+      1300,
+    );
+    signals.frustumCulled = false;
+    for (let i = 0; i < 1300; i++) signals.setColorAt(i, lime.setHex(i % 2 ? 0xff441c : 0xfff1b5));
+    scene.add(traffic, signals);
     function trafficTick(x, z, t) {
       let n = 0;
       trafficLoop: for (const paths of streets.values())
@@ -478,13 +505,40 @@ const City = (() => {
           transform.scale.set(1, 1, 1);
           transform.updateMatrix();
           traffic.setMatrixAt(n++, transform.matrix);
+          if (signals.visible) {
+            for (const side of [-1, 1]) {
+              transform.position.x += (side * 2.22 * k * dx) / d;
+              transform.position.z += (side * 2.22 * k * dz) / d;
+              transform.position.y = 1.35;
+              transform.updateMatrix();
+              signals.setMatrixAt((n - 1) * 2 + (side < 0 ? 1 : 0), transform.matrix);
+              transform.position.x -= (side * 2.22 * k * dx) / d;
+              transform.position.z -= (side * 2.22 * k * dz) / d;
+            }
+          }
           if (n >= 650) break trafficLoop;
         }
+      signals.count = n * 2;
+      signals.instanceMatrix.needsUpdate = signals.visible;
       traffic.count = n;
       traffic.instanceMatrix.needsUpdate = true;
     }
-    const treeGeo = new T.IcosahedronGeometry(1, 2),
-      treeMat = new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, flatShading: false });
+    // Use one instanced, uneven canopy. Matching positions share an offset to avoid cracks.
+    const treeGeo = new T.IcosahedronGeometry(1, low() ? 1 : 2),
+      treeMat = new T.MeshLambertMaterial({ vertexColors: true });
+    const leaves = treeGeo.getAttribute("position"),
+      shades = [];
+    for (let i = 0; i < leaves.count; i++) {
+      const x = leaves.getX(i),
+        y = leaves.getY(i),
+        z = leaves.getZ(i);
+      const lobe = sin(x * 8 + y * 2) * cos(z * 7 - y * 3) + 0.5 * sin(z * 13 + x * 17 + y * 9);
+      const radius = 0.96 + 0.14 * lobe - 0.12 * y;
+      leaves.setXYZ(i, x * radius, y + 0.11 * lobe, z * radius);
+      const value = 0.61 + 0.32 * y + 0.21 * lobe;
+      shades.push(value, value, 0.92 * value);
+    }
+    treeGeo.setAttribute("color", new T.Float32BufferAttribute(shades, 3));
     const transform = new T.Object3D();
     function form(tile) {
       const group = new T.Group(),
@@ -579,7 +633,9 @@ const City = (() => {
           idx.push(m, m + 1, m + 2, m, m + 2, m + 3);
           const w = Math.max(1, Math.round(d / 3.4)) / 8,
             v = Math.max(1, Math.round(h / 3.4)) / 4;
-          uv.push(0, 0, w, 0, w, v, 0, v);
+          const u0 = (Math.abs(p[2] * 31 + p[3]) % 32) / 8,
+            v0 = (Math.abs(p[3] * 17 - p[2]) % 32) / 4;
+          uv.push(u0, v0, w + u0, v0, w + u0, v + v0, u0, v + v0);
           for (let k = 0; k < 4; k++) {
             const light = shade * (k < 2 ? 0.61 : 1.04);
             color.push(paint.r * light, paint.g * light, paint.b * light);
@@ -603,12 +659,12 @@ const City = (() => {
         tile.trees.forEach(([x, z, r], i) => {
           transform.position.set(x, r * 0.95, z);
           transform.rotation.set(0.1, rand() * TAU, 0.05);
-          transform.scale.set(r, r * 1.24, r);
+          transform.scale.set(r, r * (0.94 + rand() * 0.58), r * (0.78 + rand() * 0.32));
           transform.updateMatrix();
           trees.setMatrixAt(i, transform.matrix);
           trees.setColorAt(
             i,
-            tint.setHex([0x587736, 0x276649, 0x397d43, 0x77983d][Math.floor(rand() * 4)]),
+            tint.setHex([0x637842, 0x405e3c, 0x506e39, 0x87934e][Math.floor(rand() * 4)]),
           );
         });
         group.add(trees);
@@ -676,7 +732,16 @@ const City = (() => {
       cylinder(tower, col, 0, y, 0, top, bottom, h);
     }
     for (let j = 0; j < 10; j++)
-      cylinder(tower, j % 2 ? red : towerIvory, 0, 248 + j * 13.3, 0, 3 - j * 0.24, 3.24 - j * 0.24, 13.4);
+      cylinder(
+        tower,
+        j % 2 ? red : towerIvory,
+        0,
+        248 + j * 13.3,
+        0,
+        3 - j * 0.24,
+        3.24 - j * 0.24,
+        13.4,
+      );
     const beacon = plain(0xff431f);
     cylinder(tower, beacon, 0, 375, 0, 1.4, 1.4, 2);
     for (const y of [109, 113, 116, 159, 167, 181, 208, 228]) {
@@ -704,7 +769,10 @@ const City = (() => {
         glass.fillStyle = "#1231488a";
         glass.fillRect(xx + 2, start + 2, 20, 1.5);
       }
-    const curtain = lit(0xffffff, { map: texture(panes) });
+    const curtain = lit(0xffffff, {
+      map: texture(panes),
+      emissiveMap: texture(Surface.windows(rng(2026), 12, 48)),
+    });
     for (const [x, z, w, d, h, y] of [
       [-13, 0, 23, 42, 174, 94],
       [13, 0, 23, 42, 174, 81],
@@ -989,10 +1057,93 @@ const City = (() => {
       d.ship.scale.setScalar(scale);
       d.rotors.forEach((r, i) => (r.rotation.y = t * (i % 2 ? 1 : -1) * 43));
     }
+    const nightLights = [];
+    function accent(parent, color, x, y, z, w, h, d) {
+      const lamp = box(parent, plain(color, { toneMapped: false }), x, y, z, w, h, d);
+      nightLights.push(lamp);
+    }
+    for (const [y, r, col] of [
+      [104, 19.4, 0xffb167],
+      [119, 22.2, 0x41cbff],
+      [152, 13.2, 0x37dfff],
+      [177, 7.2, 0xffde99],
+    ]) {
+      nightLights.push(cylinder(tower, plain(col), 0, y, 0, r, r, 1.8, 40));
+    }
+    for (const i of [-1, 1])
+      for (const k of [-1, 1]) {
+        accent(nest, 0xa7ebff, 9.5 * i, 108, 24.7 * k, 1, 173, 1);
+        accent(nest, 0xffb158, 24.65 * i, 96, 21 * k, 1, 155, 1);
+      }
+    for (const [y, w, d, col] of [
+      [195, 20, 50, 0xf9bb71],
+      [174, 51, 43, 0x8dceff],
+      [65, 20, 50, 0xff9143],
+    ]) {
+      accent(nest, col, 0, y, 0, w, 1.65, d);
+    }
+    for (const place of [stadium, milliy]) {
+      nightLights.push(cylinder(place, plain(0x6ce1ff), 0, 11, 0, 93.5, 93.5, 1.1, 48));
+      nightLights[nightLights.length - 1].scale.z = 1.29;
+    }
     const over = new T.Vector3();
+    let lastNight;
+    function lightingMode() {
+      const night = Surface.isNight();
+      if (lastNight === night) return;
+      lastNight = night;
+      skybox.material.map = night ? dusk : skyTex;
+      scene.environmentIntensity = night ? 0.032 : 0.65;
+      scene.fog.color.setHex(night ? 0x202035 : 0xc4d9e8);
+      scene.fog.density = night ? 0.00048 : 0.00061;
+      sun.color.setHex(night ? 0x81adff : 0xfff1dc);
+      sun.intensity = night ? 0.39 : 2.05;
+      skyLight.color.setHex(night ? 0x788ecd : 0xdceeff);
+      skyLight.intensity = night ? 0.29 : 1.21;
+      skyLight.groundColor.setHex(night ? 0x694750 : 0x5d6e58);
+      for (const mat of [roofs, walls]) mat.color.setHex(night ? 0x59698f : 0xffffff);
+      towers(night);
+      signals.visible = night;
+      for (const lamp of nightLights) lamp.visible = night;
+      for (const obj of [plane.body, ghost.body])
+        obj.traverse((o) => {
+          if (o.material?.emissive && o.material.color)
+            o.material.emissive.copy(o.material.color).multiplyScalar(night ? 0.35 : 0);
+        });
+    }
+    function towers(night) {
+      walls.emissive.setHex(night ? 0xfff3df : 0);
+      walls.emissiveIntensity = night ? 1.65 : 0;
+      curtain.emissive.setHex(night ? 0xd7f3ff : 0);
+      curtain.emissiveIntensity = night ? 2.1 : 0;
+      towerIvory.emissive.setHex(night ? 0x276ba0 : 0);
+      stadiumMetal.emissive.setHex(night ? 0x325080 : 0);
+      dome.material.emissive.setHex(night ? 0x0f8292 : 0);
+      topDome.material.emissive.setHex(night ? 0x035866 : 0);
+    }
+    function refreshSurface(x, z) {
+      if (horizon.paint()) backing.material.map.needsUpdate = true;
+      // Refresh the nearest dirty ground patch per frame, preserving all meshes.
+      let best = null,
+        range = Infinity;
+      for (const tile of stream.ready.values())
+        if (tile.loaded && Surface.changed(tile)) {
+          const d = (tile.ground.position.x - x) ** 2 + (tile.ground.position.z - z) ** 2;
+          if (d < range) {
+            range = d;
+            best = tile;
+          }
+        }
+      if (best) {
+        const tex = best.ground.material.map;
+        tex.image = terrain(best, tex.image.width).map;
+        tex.needsUpdate = true;
+      }
+    }
     function render(v) {
       const { state: s, c, menu, t, roll, rival, alt } = v;
       const wide = camera.aspect > 1;
+      lightingMode();
       for (const plume of plane.trails) {
         plume.visible = !menu && s.speed > 60;
         plume.scale.y = 0.7 + 0.3 * sin(t * 24);
@@ -1060,7 +1211,7 @@ const City = (() => {
           s.z - dz * radius * cos(pitch),
         );
         camera.rotation.order = "YXZ";
-        camera.rotation.set(0.214 - pitch, -orbit, -roll * 0.04, "YXZ");
+        camera.rotation.set(0.214 - pitch, -orbit, -roll * (fpv ? 0.115 : 0.04), "YXZ");
         if (rival && Math.hypot(s.x - rival.x, s.z - rival.z) > 6) {
           ghost.ship.visible = true;
           drone(ghost, rival.x, alt, rival.z, rival.yaw, t, 0, 1.3);
@@ -1090,19 +1241,26 @@ const City = (() => {
         }
       }
       skybox.position.copy(camera.position);
-      backing.position.set(camera.position.x, -2, camera.position.z);
+      refreshSurface(camera.position.x, camera.position.z);
       visible(camera.position.x, camera.position.z);
       trafficTick(camera.position.x, camera.position.z, t);
       renderer.render(scene, camera);
     }
-    return { render, resize, view };
+    return {
+      render,
+      resize,
+      view,
+      maxFilmSize: renderer.capabilities.maxTextureSize,
+      renderFilm: (world, eye) => renderer.render(world, eye),
+    };
   }
   // Software projection for Telegram WebViews without WebGL2.
   function initLite(host, data, stream) {
     const view = canvas(1),
-      g = view.getContext("2d");
+      g = view.getContext("2d", { alpha: false, willReadFrequently: true });
     host.replaceChildren(view);
     function attach(tile) {
+      Surface.prepare(tile);
       tile.surface = terrain(tile, 768).map;
       tile.buildings.sort((p, q) => p[3] - q[3]);
     }
@@ -1120,13 +1278,18 @@ const City = (() => {
         z = menu ? -3760 : s.z,
         a = menu ? 0.4 + sin(t * 0.1) * 0.2 : s.yaw + look.yaw;
       stream.update(x, z, attach, () => {});
+      for (const tile of stream.ready.values())
+        if (tile.loaded && Surface.changed(tile)) {
+          tile.surface = terrain(tile, 768).map;
+          break;
+        }
       const scale = menu ? 1 : (Math.min(w / 500, h / 730) * 100) / (alt * look.zoom);
       const cx = w * (menu && wide ? 0.66 : 0.5),
-        cy = h * (menu ? 0.52 : 0.78),
+        cy = h * (menu ? 0.52 : wide ? 0.62 : 0.72),
         pitch = menu ? 0.68 : Flight.clamp(0.68 + 0.45 * look.pitch, 0.39, 1);
       const rx = (u, v) => cx + scale * ((u - x) * cos(a) + (v - z) * sin(a));
       const ry = (u, v) => cy + pitch * scale * ((v - z) * cos(a) - (u - x) * sin(a));
-      g.fillStyle = "#93af9a";
+      g.fillStyle = Surface.isNight() ? "#131c32" : "#93af9a";
       g.fillRect(0, 0, w, h);
       g.save();
       g.translate(cx, cy);
@@ -1149,11 +1312,17 @@ const City = (() => {
             for (let j = 2; j < p.length; j += 2)
               g.lineTo(rx(p[j], p[j + 1]), ry(p[j], p[j + 1]) - high * pass);
             g.closePath();
-            g.fillStyle = pass ? "#ece6cd" : "#586e78";
+            g.fillStyle = Surface.isNight()
+              ? pass
+                ? "#43516c"
+                : "#101429"
+              : pass
+                ? "#ece6cd"
+                : "#586e78";
             g.fill();
             if (!pass) {
               g.lineWidth = Math.min(20, high);
-              g.strokeStyle = "#72838a";
+              g.strokeStyle = Surface.isNight() ? "#2b2d42" : "#72838a";
               g.stroke();
             }
           }

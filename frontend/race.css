@@ -766,13 +766,6 @@ article {
   flex-wrap: wrap;
   margin: 10px 0;
 }
-#panorama {
-  font-weight: bold;
-  color: #9eedff;
-  font-size: 13px;
-  text-underline-offset: 3px;
-  padding: 5px 1px;
-}
 #sights button[aria-pressed="true"] {
   border-color: var(--hot);
   color: var(--hot);
@@ -862,4 +855,199 @@ article {
     height: 25px;
     padding: 0 6px;
   }
+}
+
+body.night {
+  --hot: #ffb167;
+}
+.night #titleSub {
+  color: #ffcfa2;
+}
+.night #vignette {
+  background: radial-gradient(ellipse at center, transparent 45%, #00081455 100%);
+}
+.night #camMode[aria-pressed="true"],
+.night #resetLook.rotated {
+  background: var(--hot);
+}
+.mapActions,
+.filmBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mapActions button {
+  white-space: nowrap;
+  min-width: 0;
+  padding: 0 10px;
+}
+#flyHere {
+  width: auto;
+  flex: 1;
+}
+#localFilm {
+  font-size: 13px;
+}
+#film {
+  pointer-events: none;
+}
+#film button {
+  pointer-events: auto;
+}
+.filmBar {
+  position: absolute;
+  top: var(--top);
+  left: var(--edge);
+  right: var(--edge);
+}
+.filmBar b {
+  margin-right: auto;
+  background: #061424c7;
+  padding: 10px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+#filmText {
+  position: absolute;
+  bottom: 14%;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 10px 18px;
+  color: white;
+  background: #031122e2;
+  border-radius: 12px;
+  text-align: center;
+  font-size: 15px;
+  max-width: 88vw;
+  width: max-content;
+}
+#filmText:empty {
+  display: none;
+}
+#flightGlass {
+  position: absolute;
+  inset: var(--top) var(--edge) calc(var(--bottom) + 90px);
+  pointer-events: none;
+}
+#courseReadout {
+  position: absolute;
+  left: 0;
+  top: 0;
+  font:
+    700 15px ui-monospace,
+    Consolas,
+    monospace;
+  letter-spacing: 1.2px;
+  text-shadow: #020818 1px 1px 3px;
+  text-transform: uppercase;
+  padding: 9px 12px;
+  border-top: 1px solid #fff9;
+  border-left: 1px solid #fff9;
+  background: linear-gradient(90deg, #040c1990, transparent);
+}
+#cameraReadout {
+  display: block;
+  font-size: 11px;
+  margin-top: 6px;
+  color: var(--hot);
+}
+#aim {
+  position: absolute;
+  top: calc(50vh - var(--top));
+  left: 50%;
+  width: 24px;
+  height: 24px;
+  transform: translate(-50%, -50%);
+  background:
+    linear-gradient(#fffc, #fffc) center/1px 100% no-repeat,
+    linear-gradient(#fffc, #fffc) center/100% 1px no-repeat;
+  filter: drop-shadow(0 1px 2px black);
+  opacity: 0.83;
+}
+#source {
+  font-size: 9px;
+}
+#hud.pilot #destination {
+  font:
+    12px ui-monospace,
+    Consolas,
+    monospace;
+  letter-spacing: 0.3px;
+}
+#hud.pilot #time {
+  display: none;
+}
+#hud.pilot #viewButtons {
+  top: calc(var(--top) + 69px);
+}
+@media (max-width: 700px) {
+  #courseReadout {
+    font-size: 12px;
+    top: 101px;
+    max-width: 150px;
+    padding: 5px 7px;
+  }
+  #cameraReadout {
+    font-size: 10px;
+  }
+  #hud.pilot #viewButtons {
+    top: calc(var(--top) + 161px);
+  }
+  #hud.pilot #radar {
+    top: calc(var(--top) + 96px);
+  }
+  #hud.pilot #destination {
+    font-size: 11px;
+  }
+  #hud.pilot #count {
+    min-width: 95px;
+  }
+}
+@media (max-width: 380px) {
+  .tag {
+    letter-spacing: 1px;
+    font-size: 10px;
+    gap: 4px;
+    padding: 0 5px;
+  }
+  .mapActions button {
+    font-size: 12px;
+  }
+  .mapActions button svg {
+    width: 14px;
+  }
+  footer,
+  #source {
+    font-size: 8px;
+    gap: 3px;
+  }
+  header .flex {
+    gap: 4px;
+  }
+}
+@media (orientation: landscape) and (max-height: 525px) {
+  #courseReadout {
+    font-size: 11px;
+    top: 0;
+    padding: 5px 6px;
+    max-width: 170px;
+  }
+  #cameraReadout {
+    font-size: 9px;
+  }
+  #hud.pilot #viewButtons {
+    top: calc(var(--top) + 56px);
+  }
+  #hud.pilot #radar {
+    top: var(--top);
+  }
+  #viewButtons button {
+    height: 30px;
+  }
+  #viewButtons {
+    gap: 4px;
+  }
+}
+#film:not([hidden]) ~ footer {
+  display: none;
 }

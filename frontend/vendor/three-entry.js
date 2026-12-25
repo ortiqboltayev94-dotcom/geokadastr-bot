@@ -50,6 +50,7 @@ export {
   OctahedronGeometry,
   IcosahedronGeometry,
   Texture,
+  VideoTexture,
   RepeatWrapping,
   CircleGeometry,
   GridHelper,

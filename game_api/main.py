@@ -14,6 +14,8 @@ from game_engine.race import COURSES, HZ, REGION, replay
 FRONTEND = Path(__file__).resolve().parents[1] / "frontend"
 ASSETS = {
     "app": ("index.html", "text/html"),
+    "surface.js": ("surface.js", "text/javascript"),
+    "panorama.js": ("panorama.js", "text/javascript"),
     "race.css": ("race.css", "text/css"),
     "city.js": ("city.js", "text/javascript"),
     "race.js": ("race.js", "text/javascript"),
@@ -25,6 +27,11 @@ ASSETS = {
     "tashkent.json": ("tashkent.json.gz", "application/json"),
     "three-license": ("vendor/THREE-LICENSE.txt", "text/plain"),
 }
+
+
+for tile_id in (*range(12), "wide"):
+    name = f"ground-{tile_id}.webp"
+    ASSETS[name] = (f"surface/{name}", "image/webp")
 
 
 @asynccontextmanager
@@ -66,6 +73,8 @@ def serve(asset: str):
         raise HTTPException(404)
     path, mime = ASSETS[asset]
     headers = {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
+    if path.endswith(".webp"):
+        headers["Cache-Control"] = "public, max-age=86400"
     if path.endswith(".gz"):
         headers["Content-Encoding"] = "gzip"
         headers["Cache-Control"] = "public, max-age=86400"

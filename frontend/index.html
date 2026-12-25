@@ -8,7 +8,7 @@
     />
     <meta name="theme-color" content="#091a30" />
     <title>GeoPoyga 3D · Toshkent</title>
-    <link rel="stylesheet" href="/game/race.css?v=2" />
+    <link rel="stylesheet" href="/game/race.css?v=3" />
     <script>
       if (/tgWebAppData/.test(location.hash)) {
         const sdk = document.createElement("script");
@@ -19,6 +19,13 @@
   </head>
   <body>
     <svg aria-hidden="true" style="display: none" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="sun" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="4" />
+        <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
+      </symbol>
+      <symbol id="moon" viewBox="0 0 24 24">
+        <path d="M20 15a9 9 0 0 1-11-11A9 9 0 1 0 20 15Z" />
+      </symbol>
       <symbol id="play" viewBox="0 0 24 24"><path d="M6 3 21 12 6 21Z" fill="currentColor" /></symbol>
       <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4" /></symbol>
       <symbol id="next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" /></symbol>
@@ -62,6 +69,9 @@
           <svg><use href="#pin" /></svg>TOSHKENT <b>3D</b>
         </div>
         <div class="flex">
+          <button id="sunHome" data-lighting aria-label="Kunduz yoki tun" title="Kunduz yoki tun (N)">
+            <svg><use href="#sun" /></svg>
+          </button>
           <button id="mapHome" aria-label="Toshkent xaritasi" title="Toshkent xaritasi (M)">
             <svg><use href="#pin" /></svg>
           </button>
@@ -119,6 +129,10 @@
         <div id="tank"><div id="energy"></div></div>
       </div>
       <div id="hint"></div>
+      <div id="flightGlass" hidden>
+        <div id="courseReadout"><b id="neighbourhood"></b><span id="cameraReadout"></span></div>
+        <div id="aim"></div>
+      </div>
       <div id="viewButtons">
         <button id="resetLook" title="Oldinga qarash (C)" aria-label="Kamerani oldinga qaytarish">
           <svg><use href="#compass" /></svg><span id="degrees">360°</span>
@@ -130,6 +144,9 @@
           aria-pressed="false"
         >
           <svg><use href="#camera" /></svg>FPV
+        </button>
+        <button id="sunFlight" data-lighting title="Kunduz yoki tun (N)">
+          <svg><use href="#sun" /></svg><span>Kunduz</span>
         </button>
         <button id="mapFlight" title="Xarita (M)" aria-label="Xaritadan joy tanlash">
           <svg><use href="#pin" /></svg>Xarita
@@ -170,13 +187,28 @@
         <canvas id="fullMap" aria-label="Toshkent shahri chegarasi"></canvas>
         <div class="mapPoint">
           <div id="picked" role="status"></div>
-          <a id="panorama" hidden target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"
-            >Uzbekistan360 ↗</a
-          >
         </div>
         <div id="sights" aria-label="Manzillar"></div>
-        <button id="flyHere" class="primary">Shu yerdan uchish</button>
+        <div class="mapActions">
+          <button id="flyHere" class="primary">Shu yerdan uchish</button>
+          <button id="localFilm" title="Qurilmangizdan 360° foto yoki video ochish" hidden>
+            <svg><use href="#camera" /></svg>360° fayl
+          </button>
+          <input
+            type="file"
+            id="file360"
+            accept="video/mp4,video/webm,image/jpeg,image/webp,image/png"
+            hidden
+          />
+        </div>
       </div>
+    </section>
+    <section id="film" hidden>
+      <div class="filmBar">
+        <b>360° · <span id="filmType">Panorama</span></b> <button id="filmPlay" hidden>Pauza</button
+        ><button id="filmClose">Yopish</button>
+      </div>
+      <div id="filmText" role="status"></div>
     </section>
     <section id="overlay" hidden>
       <article role="dialog" aria-modal="true" aria-labelledby="heading">
@@ -194,12 +226,14 @@
         target="_blank"
         rel="noopener noreferrer"
         >ODbL</a
-      ><span id="renderer"></span>
+      ><span id="source">Copernicus Sentinel 2025*</span><span id="renderer"></span>
     </footer>
-    <script defer src="/game/three.js?v=171"></script>
-    <script defer src="/game/physics.js?v=2"></script>
-    <script defer src="/game/atlas.js?v=2"></script>
-    <script defer src="/game/city.js?v=2"></script>
-    <script defer src="/game/race.js?v=2"></script>
+    <script defer src="/game/three.js?v=172"></script>
+    <script defer src="/game/physics.js?v=3"></script>
+    <script defer src="/game/atlas.js?v=3"></script>
+    <script defer src="/game/surface.js?v=3"></script>
+    <script defer src="/game/panorama.js?v=3"></script>
+    <script defer src="/game/city.js?v=3"></script>
+    <script defer src="/game/race.js?v=3"></script>
   </body>
 </html>

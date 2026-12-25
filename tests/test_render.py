@@ -168,7 +168,7 @@ def test_game_link(bot, monkeypatch, text):
         link = urlsplit(method.reply_markup.inline_keyboard[0][0].web_app.url)
         q = parse_qs(link.query)
         assert link.path == "/game/app" and q["bot"] == ["TestGeoBot"]
-        assert q["v"] == ["gp2"]
+        assert q["v"] == ["gp3"]
         assert q.get("duel") == (
             ["abcdefgh12345678"] if text.startswith("/start gp_") else None
         )

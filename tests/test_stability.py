@@ -59,6 +59,22 @@ def test_game_files(client):
     assert client.post("/game/verdict", json={}).status_code == 405
 
 
+def test_in_game_media(client):
+    html = client.get("/game/app").text
+    assert "uzbekistan360.uz" not in html.lower()
+    assert 'id="file360"' in html
+    for script in ("surface.js", "panorama.js"):
+        assert "/game/" + script in html
+        assert client.get("/game/" + script).status_code == 200
+    for key in (*range(12), "wide"):
+        asset = client.get(f"/game/ground-{key}.webp")
+        assert asset.status_code == 200
+        assert asset.headers["content-type"] == "image/webp"
+        assert asset.content[:4] == b"RIFF" and asset.content[8:12] == b"WEBP"
+        assert "max-age" in asset.headers["cache-control"]
+    assert client.get("/game/ground-12.webp").status_code == 404
+
+
 def test_map_bundle_integrity():
     region = main.REGION
     n = 0

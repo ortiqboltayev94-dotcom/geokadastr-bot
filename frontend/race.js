@@ -31,7 +31,8 @@
   const pressed = new Set(),
     pointers = new Map();
   const look = { yaw: 0, pitch: 0, zoom: 1, fpv: false };
-  let drag = null;
+  let drag = null,
+    takeoff = null;
   const resetLook = () => {
     look.yaw = look.pitch = 0;
     look.zoom = 1;
@@ -51,8 +52,45 @@
     $("camMode").setAttribute("aria-pressed", String(look.fpv));
     note(look.fpv ? "Dron kamerasi" : "Tashqi kamera", 0.8);
   }
+  function lighting(night) {
+    Surface.choose(night);
+    for (const btn of document.querySelectorAll("[data-lighting]")) {
+      const label = night ? "Kunduz" : "Tun";
+      btn.querySelector("use").setAttribute("href", night ? "#sun" : "#moon");
+      btn.setAttribute("aria-label", label + " rejimiga o‘tish");
+      const span = btn.querySelector("span");
+      if (span) span.textContent = label;
+    }
+    $("titleSub").textContent = night ? "TUNGI TOSHKENT" : "KUNDUZGI TOSHKENT";
+    document.body.classList.toggle("night", night);
+  }
+  function toggleLight() {
+    const next = !Surface.isNight();
+    lighting(next);
+    try {
+      localStorage.setItem("gp-light", next ? "night" : "day");
+    } catch {}
+    if (active()) note(next ? "Tungi Toshkent" : "Kunduzgi Toshkent", 0.8);
+  }
+  let firstNight = true;
+  try {
+    firstNight = localStorage.getItem("gp-light") !== "day";
+  } catch {}
+  lighting(firstNight);
+  for (const btn of document.querySelectorAll("[data-lighting]")) btn.onclick = toggleLight;
   function setupCamera() {
     $("camMode").hidden = !!city.lite;
+    Panorama.setup(
+      city,
+      () => {
+        $("picker").hidden = true;
+        change("film");
+      },
+      () => {
+        change("map");
+        $("picker").hidden = false;
+      },
+    );
     const view = city.view;
     view.onpointerdown = (e) => {
       if (!active() || drag) return;
@@ -213,7 +251,7 @@
       "info",
       "GeoPoyga 3D",
       "Qanday o‘ynaladi?",
-      "Dron o‘zi oldinga uchadi. Yashil halqalarni ketma-ket nishonga oling. Qizil to‘siqqa urilsangiz 2 soniya yo‘qotasiz.\n\nTelefon  ·  Chap va o‘ng tugmalarni bosib buriling. Chaqmoq tezlashtiradi, pastga qo‘sh strelka sekinlashtiradi.\n\nKompyuter  ·  A va D yoki ← → bilan buriling. W yoki Space tezlashtiradi, S sekinlashtiradi. P o‘yinni to‘xtatadi.\n\nErkin parvozda + va − bilan balandlikni o‘zgartiring.\n\nKamera uchun tasvirni istalgan tomonga suring. Q/E bilan atrofga, R/F bilan yuqori va pastga qarang. C yoki 360° tugmasi kamerani oldinga qaytaradi. 3D rejimda V yoki FPV dron ko‘rinishini yoqadi. M orqali erkin parvoz nuqtasini tanlang.\n\nToshkentning o‘yin modeli. Bino balandliklarining bir qismi taxminiy. Xarita navigatsiya uchun mo‘ljallanmagan.",
+      "Dron o‘zi oldinga uchadi. Yashil halqalarni ketma-ket nishonga oling. Qizil to‘siqqa urilsangiz 2 soniya yo‘qotasiz.\n\nTelefon  ·  Chap va o‘ng tugmalarni bosib buriling. Chaqmoq tezlashtiradi, pastga qo‘sh strelka sekinlashtiradi.\n\nKompyuter  ·  A va D yoki ← → bilan buriling. W yoki Space tezlashtiradi, S sekinlashtiradi. P o‘yinni to‘xtatadi.\n\nErkin parvozda + va − bilan balandlikni o‘zgartiring.\n\nKamera uchun tasvirni istalgan tomonga suring. Q/E bilan atrofga, R/F bilan yuqori va pastga qarang. C yoki 360° tugmasi kamerani oldinga qaytaradi. 3D rejimda V yoki FPV dron ko‘rinishini yoqadi. N tugmasi kunduz va tunni almashtiradi. M orqali erkin parvoz nuqtasini tanlang. 360° fayl tugmasi qurilmadagi 2:1 formatli panoramani o‘yin ichida ochadi.\n\n* Contains modified Copernicus Sentinel data 2025.\n\nToshkentning o‘yin modeli. Bino balandliklarining bir qismi taxminiy. Xarita navigatsiya uchun mo‘ljallanmagan.",
       [["Tushundim", home]],
     );
   }
@@ -243,6 +281,9 @@
   function start(roam = false, point = null) {
     session++;
     free = roam;
+    takeoff = point;
+    look.fpv = free && !city.lite;
+    $("camMode").setAttribute("aria-pressed", String(look.fpv));
     resetLook();
     $("mapFlight").hidden = !free;
     state = initial(c);
@@ -250,7 +291,7 @@
     if (point) {
       [state.x, state.z] = point;
       state.yaw = 0;
-      alt = 145;
+      alt = 132;
     }
     roll = 0;
     log = "";
@@ -288,7 +329,7 @@
             note("Davom etamiz", 0.55);
           },
         ],
-        ["Qayta boshlash", () => start(free)],
+        ["Qayta boshlash", () => start(free, takeoff)],
         ["Bosh menyu", home],
       ],
     );
@@ -394,7 +435,7 @@
       s.yaw += (turn * 1.37) / HZ;
       s.speed += ((brake ? 0 : boost ? 93 : 34) - s.speed) * 0.1;
       if (!Flight.move(s)) note("Shahar chegarasi · Qaytdingiz", 1.2);
-      alt = clamp(alt + (Number(held("up")) - Number(held("down"))) * 2.5, 82, 430);
+      alt = clamp(alt + (Number(held("up")) - Number(held("down"))) * 2.5, 82, 650);
       return;
     }
     const code = 1 + turn + (brake ? 6 : boost ? 3 : 0),
@@ -494,7 +535,35 @@
     g.fillText("N", -9 - 113 * Math.sin(s.yaw), 9 - 113 * Math.cos(s.yaw));
     g.restore();
   }
+  const landmarks = [
+    ["Toshkent City", -2450, -230, 840],
+    ["Teleminora", 428, -3775, 1000],
+    ["Chorsu", -3729, -1675, 860],
+    ["Milliy stadion", -5610, 3550, 790],
+    ["Amir Temur xiyoboni", 5, 58, 690],
+    ["Paxtakor", -1624, -422, 500],
+    ["Chilonzor", -7300, 3820, 2500],
+    ["Sergeli", -2010, 9470, 2100],
+    ["Yunusobod", 1040, -6860, 1900],
+    ["Yangi Toshkent", 15300, 6730, 3800],
+    ["Yangi O‘zbekiston", 13000, -1550, 1500],
+  ];
+  function telemetry() {
+    const visible = free && look.fpv;
+    $("flightGlass").hidden = !visible;
+    $("hud").classList.toggle("pilot", visible);
+    if (!visible) return;
+    const direction = ((Math.round(((state.yaw + look.yaw) * 180) / Math.PI) % 360) + 360) % 360;
+    const landmark = landmarks.find(([, x, z, r]) => Math.hypot(x - state.x, z - state.z) < r);
+    $("neighbourhood").textContent = landmark?.[0] || "Toshkent";
+    $("cameraReadout").textContent =
+      "FPV   /   " +
+      String(direction).padStart(3, "0") +
+      "°   /   " +
+      (Surface.isNight() ? "TUN" : "KUN");
+  }
   function hud() {
+    telemetry();
     const degree = (Math.round((look.yaw * 180) / Math.PI) + 360) % 360;
     $("degrees").textContent = degree ? degree + "°" : "360°";
     $("resetLook").classList.toggle(
@@ -559,6 +628,11 @@
       hud();
     }
     const standby = mode === "home" || mode === "board" || mode === "info";
+    if (mode === "film") {
+      Panorama.frame();
+      requestAnimationFrame(animate);
+      return;
+    }
     if (mode === "map") {
       requestAnimationFrame(animate);
       return;
@@ -580,7 +654,10 @@
     requestAnimationFrame(animate);
   }
   $("start").onclick = () => start();
-  $("free").onclick = () => start(true);
+  $("free").onclick = () => {
+    // Start the sightseeing flight alongside the Nest One tower.
+    start(true, [-2420, 490]);
+  };
   $("rank").onclick = board;
   $("info").onclick = info;
   $("prev").onclick = () => select(course - 1);
@@ -610,7 +687,15 @@
     NumpadSubtract: "down",
   };
   document.addEventListener("keydown", (e) => {
-    if (e.repeat || !city) return;
+    if (!city || (e.repeat && !(mode === "film" && e.code.startsWith("Arrow")))) return;
+    if (mode === "film") {
+      Panorama.key(e);
+      return;
+    }
+    if (e.code === "KeyN" && (active() || mode === "home")) {
+      toggleLight();
+      return;
+    }
     if (mode === "map") {
       if (["Escape", "KeyM"].includes(e.code)) $("leaveMap").click();
       return;
@@ -662,9 +747,13 @@
     b.oncontextmenu = (e) => e.preventDefault();
   }
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) pause();
+    if (document.hidden) {
+      pause();
+      Panorama.suspend();
+    }
   });
   window.addEventListener("blur", () => {
+    Panorama.suspend();
     clearControls();
     pause();
   });
@@ -681,7 +770,8 @@
   async function boot() {
     // If anything in the start-up chain stalls, show a message instead of an endless loading screen.
     watchdog = setTimeout(() => {
-      if (mode === "loading") error("Yuklash juda uzoq davom etdi. Internetni tekshirib, qayta yuklang.");
+      if (mode === "loading")
+        error("Yuklash juda uzoq davom etdi. Internetni tekshirib, qayta yuklang.");
     }, 45000);
     const fetchJSON = async (path) => {
       const ctrl = new AbortController(),
@@ -719,7 +809,10 @@
       tg()?.ready();
       tg()?.expand();
       if (tg()?.isVersionAtLeast("7.7")) tg().disableVerticalSwipes();
-      tg()?.onEvent("deactivated", () => pause());
+      tg()?.onEvent("deactivated", () => {
+        pause();
+        Panorama.suspend();
+      });
     } catch {}
     if (challenge) {
       try {

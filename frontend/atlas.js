@@ -191,15 +191,6 @@ const Atlas = (() => {
     ["Sharq", 14655, -11000],
     ["City bog‘i", -2540, -110],
   ];
-  // Open the original tours only on a user's click. No embedded remote images or scripts.
-  const tours = new Map([
-    ["Xiyobon", "amir-temur-square"],
-    ["Teleminora", "tv-tower"],
-    ["Chorsu", "chorsu-bazaar"],
-    ["Nest One", "nestoneG7w"],
-    ["Milliy stadion", "milliy-stadium"],
-    ["City bog‘i", "tashkent-city3Iz"],
-  ]);
   function picker(city, state, done, cancel) {
     const panel = $("picker"),
       canvas = $("fullMap"),
@@ -214,11 +205,6 @@ const Atlas = (() => {
     panel.hidden = false;
     panel.querySelector(".mapPanel").scrollTop = 0;
     function draw() {
-      const link = $("panorama"),
-        slug = tours.get(label);
-      link.hidden = !slug;
-      if (slug) link.href = "https://uzbekistan360.uz/uzb/location/" + slug;
-      else link.removeAttribute("href");
       for (const button of $("sights").children)
         button.setAttribute("aria-pressed", String(button.textContent === label));
       $("flyHere").disabled = false;
@@ -265,7 +251,7 @@ const Atlas = (() => {
       if (!Flight.inside(u, v)) {
         $("picked").textContent = "Yashil chegara ichidan joy tanlang";
         $("flyHere").disabled = true;
-        $("panorama").hidden = true;
+
         return;
       }
       point = [u, v];
