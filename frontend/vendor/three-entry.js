@@ -10,6 +10,7 @@ export {
   MeshStandardMaterial,
   Color,
   Vector3,
+  Box3,
   Group,
   Mesh,
   Fog,
@@ -58,3 +59,6 @@ export {
   PMREMGenerator,
   EquirectangularReflectionMapping,
 } from "three";
+
+export { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+export { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
