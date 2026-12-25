@@ -1,5 +1,5 @@
 /* GeoPoyga. Coordinates are metres east and south of the local map origin.
- * Realistik GLB qatlami: assets/model.glb (dron) + assets/models/*.glb (22 ta Toshkent binosi)
+ * Realistik GLB qatlami: assets/model.glb (dron) + assets/buildings/*.glb (22 ta Toshkent binosi)
  * + lazy loading, exclusionRadius va DRACOLoader qo'llab-quvvatlashi.
  */
 const City = (() => {
@@ -27,28 +27,28 @@ const City = (() => {
 
   // models.json dan olingan 22 ta haqiqiy Toshkent binosi (x, z, scale, rotationY, exclusionRadius)
   const LANDMARK_MODELS = [
-    { id: "telebashka", name: "Tashkent Tower", file: "models/telebashka.glb", x: 478.24, z: -3831.83, scale: 0.33, rotationY: 0.4, exclusionRadius: 20, fallback: "tower" },
-    { id: "nestone", name: "Nest One", file: "models/nestone.glb", x: -2258.32, z: -125.72, scale: 15, rotationY: 1.5, exclusionRadius: 22, fallback: "nest" },
-    { id: "amurtemur", name: "Amur Temur Xiyoboni", file: "models/amurtemur.glb", x: 60.45, z: -23.11, scale: 1.2, rotationY: 2.6, exclusionRadius: 12 },
-    { id: "uz_hotel", name: "Hotel Uzbekistan", file: "models/uz_hotel.glb", x: 320.25, z: -39.14, scale: 1.1, rotationY: -0.005, exclusionRadius: 42, fallback: "hotel" },
-    { id: "drujba", name: "Xalqlar Do'stligi saroyi", file: "models/drujba.glb", x: -3157.36, z: 263.39, scale: 1.05, rotationY: -0.005, exclusionRadius: 48 },
-    { id: "chorsubozor_dark", name: "Chorsu", file: "models/chorsubozor_dark.glb", x: -3660.48, z: -1709.47, scale: 0.75, rotationY: -0.005, exclusionRadius: 60, fallback: "bazaar" },
-    { id: "Hazrati_Imam_Base_light_v", name: "Hazrat Imam Ansambli", file: "models/Hazrati_Imam_Base_light_v.glb", x: -3162.46, z: -2935.74, scale: 0.75, rotationY: 0.005, exclusionRadius: 31 },
-    { id: "Barakkhan_Madrasah_light_v", name: "Baroqxon madrasasi", file: "models/Barakkhan_Madrasah_light_v.glb", x: -3305.03, z: -2906.33, scale: 0.76, rotationY: 0.005, exclusionRadius: 25 },
-    { id: "Muyi_Muborak_light_v", name: "Muyi-Muborak Madrasasi", file: "models/Muyi_Muborak_light_v.glb", x: -3238.89, z: -2880.56, scale: 0.76, rotationY: 0.005, exclusionRadius: 18 },
-    { id: "TillyaSheikh_dark_v", name: "Tillashayx masjidi", file: "models/TillyaSheikh_dark_v.glb", x: -3266.65, z: -2798.52, scale: 0.76, rotationY: 0.01, exclusionRadius: 28 },
-    { id: "Kukeldash_Tashkent", name: "Ko'kaldosh madrasasi", file: "models/Kukeldash_Tashkent.glb", x: -3577.04, z: -1364.93, scale: 0.76, rotationY: -0.03, exclusionRadius: 38 },
-    { id: "Mosque_Khoja_NIGHT_Corona_Beauty", name: "Xo'ja Axror Vali jome masjidi", file: "models/Mosque_Khoja_NIGHT_Corona_Beauty.glb", x: -3441.33, z: -1403.63, scale: 0.76, rotationY: 0.01, exclusionRadius: 35 },
-    { id: "ezkgulik_arkasi", name: "Ezgulik arkasi", file: "models/ezkgulik_arkasi.glb", x: -829.31, z: -521.8, scale: 0.76, rotationY: 0.005, exclusionRadius: 15 },
-    { id: "uz_tarix_muziyi", name: "Uzbekistan tarixi muzeyi", file: "models/uz_tarix_muziyi.glb", x: -807.74, z: -58.49, scale: 0.76, rotationY: 0.005, exclusionRadius: 42 },
-    { id: "Shayx_xovandi_maqbarasi", name: "Shayx Xovandi Tohur maqbarasi", file: "models/Shayx_xovandi_maqbarasi.glb", x: -1716.31, z: -1325.12, scale: 0.76, rotationY: 0.005, exclusionRadius: 15 },
-    { id: "Tolebi_maqbarasi", name: "Tolebi maqbarasi", file: "models/Tolebi_maqbarasi.glb", x: -1716.98, z: -1325.01, scale: 0.76, rotationY: 0.005, exclusionRadius: 12 },
-    { id: "7331-humo-arina", name: "Humo Arena", file: "models/7331-humo-arina.glb", x: -2253.65, z: 348.67, scale: 5.024, rotationY: 0.966814692820414, exclusionRadius: 105 },
-    { id: "6880-temuriylar-tarixi-davlat-muzeyi", name: "Temuriylar tarixi davlat muzeyi", file: "models/6880-temuriylar-tarixi-davlat-muzeyi.glb", x: 2.24, z: -292.55, scale: 4.7341, rotationY: 0.666814692820414, exclusionRadius: 31, fallback: "museum" },
-    { id: "7244-oq-machit", name: "Oq machit", file: "models/7244-oq-machit.glb", x: -315.3, z: -2707.15, scale: 5.024, rotationY: 2.37681469282041, exclusionRadius: 33 },
-    { id: "4980-islom-sivilizatsiyasi-markazi", name: "Islom sivilizatsiyasi markazi", file: "models/4980-islom-sivilizatsiyasi-markazi.glb", x: -3225.7, z: -2666.42, scale: 0.7503, rotationY: 0, exclusionRadius: 75 },
-    { id: "paxtakor-std", name: "Paxtakor stadioni", file: "models/paxtakor-std.glb", x: -1567.65, z: -497.8, scale: 0.7, rotationY: 0, exclusionRadius: 95, fallback: "stadium" },
-    { id: "bunyodkor", name: "Bunyodkor stadioni", file: "models/bunyodkor.glb", x: -5549.38, z: 3414.08, scale: 0.7, rotationY: 0, exclusionRadius: 130, fallback: "milliy" },
+    { id: "telebashka", name: "Tashkent Tower", file: "buildings/telebashka.glb", x: 478.24, z: -3831.83, scale: 0.33, rotationY: 0.4, exclusionRadius: 20, fallback: "tower" },
+    { id: "nestone", name: "Nest One", file: "buildings/nestone.glb", x: -2258.32, z: -125.72, scale: 15, rotationY: 1.5, exclusionRadius: 22, fallback: "nest" },
+    { id: "amurtemur", name: "Amur Temur Xiyoboni", file: "buildings/amurtemur.glb", x: 60.45, z: -23.11, scale: 1.2, rotationY: 2.6, exclusionRadius: 12 },
+    { id: "uz_hotel", name: "Hotel Uzbekistan", file: "buildings/uz_hotel.glb", x: 320.25, z: -39.14, scale: 1.1, rotationY: -0.005, exclusionRadius: 42, fallback: "hotel" },
+    { id: "drujba", name: "Xalqlar Do'stligi saroyi", file: "buildings/drujba.glb", x: -3157.36, z: 263.39, scale: 1.05, rotationY: -0.005, exclusionRadius: 48 },
+    { id: "chorsubozor_dark", name: "Chorsu", file: "buildings/chorsubozor_dark.glb", x: -3660.48, z: -1709.47, scale: 0.75, rotationY: -0.005, exclusionRadius: 60, fallback: "bazaar" },
+    { id: "Hazrati_Imam_Base_light_v", name: "Hazrat Imam Ansambli", file: "buildings/Hazrati_Imam_Base_light_v.glb", x: -3162.46, z: -2935.74, scale: 0.75, rotationY: 0.005, exclusionRadius: 31 },
+    { id: "Barakkhan_Madrasah_light_v", name: "Baroqxon madrasasi", file: "buildings/Barakkhan_Madrasah_light_v.glb", x: -3305.03, z: -2906.33, scale: 0.76, rotationY: 0.005, exclusionRadius: 25 },
+    { id: "Muyi_Muborak_light_v", name: "Muyi-Muborak Madrasasi", file: "buildings/Muyi_Muborak_light_v.glb", x: -3238.89, z: -2880.56, scale: 0.76, rotationY: 0.005, exclusionRadius: 18 },
+    { id: "TillyaSheikh_dark_v", name: "Tillashayx masjidi", file: "buildings/TillyaSheikh_dark_v.glb", x: -3266.65, z: -2798.52, scale: 0.76, rotationY: 0.01, exclusionRadius: 28 },
+    { id: "Kukeldash_Tashkent", name: "Ko'kaldosh madrasasi", file: "buildings/Kukeldash_Tashkent.glb", x: -3577.04, z: -1364.93, scale: 0.76, rotationY: -0.03, exclusionRadius: 38 },
+    { id: "Mosque_Khoja_NIGHT_Corona_Beauty", name: "Xo'ja Axror Vali jome masjidi", file: "buildings/Mosque_Khoja_NIGHT_Corona_Beauty.glb", x: -3441.33, z: -1403.63, scale: 0.76, rotationY: 0.01, exclusionRadius: 35 },
+    { id: "ezkgulik_arkasi", name: "Ezgulik arkasi", file: "buildings/ezkgulik_arkasi.glb", x: -829.31, z: -521.8, scale: 0.76, rotationY: 0.005, exclusionRadius: 15 },
+    { id: "uz_tarix_muziyi", name: "Uzbekistan tarixi muzeyi", file: "buildings/uz_tarix_muziyi.glb", x: -807.74, z: -58.49, scale: 0.76, rotationY: 0.005, exclusionRadius: 42 },
+    { id: "Shayx_xovandi_maqbarasi", name: "Shayx Xovandi Tohur maqbarasi", file: "buildings/Shayx_xovandi_maqbarasi.glb", x: -1716.31, z: -1325.12, scale: 0.76, rotationY: 0.005, exclusionRadius: 15 },
+    { id: "Tolebi_maqbarasi", name: "Tolebi maqbarasi", file: "buildings/Tolebi_maqbarasi.glb", x: -1716.98, z: -1325.01, scale: 0.76, rotationY: 0.005, exclusionRadius: 12 },
+    { id: "7331-humo-arina", name: "Humo Arena", file: "buildings/7331-humo-arina.glb", x: -2253.65, z: 348.67, scale: 5.024, rotationY: 0.966814692820414, exclusionRadius: 105 },
+    { id: "6880-temuriylar-tarixi-davlat-muzeyi", name: "Temuriylar tarixi davlat muzeyi", file: "buildings/6880-temuriylar-tarixi-davlat-muzeyi.glb", x: 2.24, z: -292.55, scale: 4.7341, rotationY: 0.666814692820414, exclusionRadius: 31, fallback: "museum" },
+    { id: "7244-oq-machit", name: "Oq machit", file: "buildings/7244-oq-machit.glb", x: -315.3, z: -2707.15, scale: 5.024, rotationY: 2.37681469282041, exclusionRadius: 33 },
+    { id: "4980-islom-sivilizatsiyasi-markazi", name: "Islom sivilizatsiyasi markazi", file: "buildings/4980-islom-sivilizatsiyasi-markazi.glb", x: -3225.7, z: -2666.42, scale: 0.7503, rotationY: 0, exclusionRadius: 75 },
+    { id: "paxtakor-std", name: "Paxtakor stadioni", file: "buildings/paxtakor-std.glb", x: -1567.65, z: -497.8, scale: 0.7, rotationY: 0, exclusionRadius: 95, fallback: "stadium" },
+    { id: "bunyodkor", name: "Bunyodkor stadioni", file: "buildings/bunyodkor.glb", x: -5549.38, z: 3414.08, scale: 0.7, rotationY: 0, exclusionRadius: 130, fallback: "milliy" },
   ];
 
   // Karbon fiber bump/albedo naqshi (assets/model.glb dron korpusi uchun)
@@ -1472,7 +1472,7 @@ const City = (() => {
       });
     }
 
-    // GLTFLoader + DRACOLoader (assets/models/*.glb va assets/model.glb uchun)
+    // GLTFLoader + DRACOLoader (assets/buildings/*.glb va assets/model.glb uchun)
     const gltfLoader = createGLTFLoader();
     const landmarkStates = new Map();
     const loadedLandmarkMats = [];
