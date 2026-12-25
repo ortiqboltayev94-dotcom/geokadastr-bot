@@ -1,23 +1,92 @@
-/* GeoPoyga. Coordinates are metres east and south of the local map origin. */
+/* GeoPoyga. Coordinates are metres east and south of the local map origin.
+ * Realistik GLB qatlami: assets/model.glb (dron) + assets/models/*.glb (22 ta Toshkent binosi)
+ * + lazy loading, exclusionRadius va DRACOLoader qo'llab-quvvatlashi.
+ */
 const City = (() => {
   const PI = Math.PI,
     TAU = PI * 2,
     sin = Math.sin,
     cos = Math.cos;
+
   const canvas = (w, h = w) => {
     const c = document.createElement("canvas");
     c.width = w;
     c.height = h;
     return c;
   };
+
   function rng(seed) {
     return () => {
       seed = (1664525 * seed + 1013904223) >>> 0;
       return seed / 4294967296;
     };
   }
+
   const low = () => Math.min(innerWidth, innerHeight) < 600 || matchMedia("(pointer:coarse)").matches;
   const isNest = (p) => p[0] === 195 && Math.abs(p[2] + 2321) < 102 && Math.abs(p[3] + 41) < 44;
+
+  // models.json dan olingan 22 ta haqiqiy Toshkent binosi (x, z, scale, rotationY, exclusionRadius)
+  const LANDMARK_MODELS = [
+    { id: "telebashka", name: "Tashkent Tower", file: "models/telebashka.glb", x: 478.24, z: -3831.83, scale: 0.33, rotationY: 0.4, exclusionRadius: 20, fallback: "tower" },
+    { id: "nestone", name: "Nest One", file: "models/nestone.glb", x: -2258.32, z: -125.72, scale: 15, rotationY: 1.5, exclusionRadius: 22, fallback: "nest" },
+    { id: "amurtemur", name: "Amur Temur Xiyoboni", file: "models/amurtemur.glb", x: 60.45, z: -23.11, scale: 1.2, rotationY: 2.6, exclusionRadius: 12 },
+    { id: "uz_hotel", name: "Hotel Uzbekistan", file: "models/uz_hotel.glb", x: 320.25, z: -39.14, scale: 1.1, rotationY: -0.005, exclusionRadius: 42, fallback: "hotel" },
+    { id: "drujba", name: "Xalqlar Do'stligi saroyi", file: "models/drujba.glb", x: -3157.36, z: 263.39, scale: 1.05, rotationY: -0.005, exclusionRadius: 48 },
+    { id: "chorsubozor_dark", name: "Chorsu", file: "models/chorsubozor_dark.glb", x: -3660.48, z: -1709.47, scale: 0.75, rotationY: -0.005, exclusionRadius: 60, fallback: "bazaar" },
+    { id: "Hazrati_Imam_Base_light_v", name: "Hazrat Imam Ansambli", file: "models/Hazrati_Imam_Base_light_v.glb", x: -3162.46, z: -2935.74, scale: 0.75, rotationY: 0.005, exclusionRadius: 31 },
+    { id: "Barakkhan_Madrasah_light_v", name: "Baroqxon madrasasi", file: "models/Barakkhan_Madrasah_light_v.glb", x: -3305.03, z: -2906.33, scale: 0.76, rotationY: 0.005, exclusionRadius: 25 },
+    { id: "Muyi_Muborak_light_v", name: "Muyi-Muborak Madrasasi", file: "models/Muyi_Muborak_light_v.glb", x: -3238.89, z: -2880.56, scale: 0.76, rotationY: 0.005, exclusionRadius: 18 },
+    { id: "TillyaSheikh_dark_v", name: "Tillashayx masjidi", file: "models/TillyaSheikh_dark_v.glb", x: -3266.65, z: -2798.52, scale: 0.76, rotationY: 0.01, exclusionRadius: 28 },
+    { id: "Kukeldash_Tashkent", name: "Ko'kaldosh madrasasi", file: "models/Kukeldash_Tashkent.glb", x: -3577.04, z: -1364.93, scale: 0.76, rotationY: -0.03, exclusionRadius: 38 },
+    { id: "Mosque_Khoja_NIGHT_Corona_Beauty", name: "Xo'ja Axror Vali jome masjidi", file: "models/Mosque_Khoja_NIGHT_Corona_Beauty.glb", x: -3441.33, z: -1403.63, scale: 0.76, rotationY: 0.01, exclusionRadius: 35 },
+    { id: "ezkgulik_arkasi", name: "Ezgulik arkasi", file: "models/ezkgulik_arkasi.glb", x: -829.31, z: -521.8, scale: 0.76, rotationY: 0.005, exclusionRadius: 15 },
+    { id: "uz_tarix_muziyi", name: "Uzbekistan tarixi muzeyi", file: "models/uz_tarix_muziyi.glb", x: -807.74, z: -58.49, scale: 0.76, rotationY: 0.005, exclusionRadius: 42 },
+    { id: "Shayx_xovandi_maqbarasi", name: "Shayx Xovandi Tohur maqbarasi", file: "models/Shayx_xovandi_maqbarasi.glb", x: -1716.31, z: -1325.12, scale: 0.76, rotationY: 0.005, exclusionRadius: 15 },
+    { id: "Tolebi_maqbarasi", name: "Tolebi maqbarasi", file: "models/Tolebi_maqbarasi.glb", x: -1716.98, z: -1325.01, scale: 0.76, rotationY: 0.005, exclusionRadius: 12 },
+    { id: "7331-humo-arina", name: "Humo Arena", file: "models/7331-humo-arina.glb", x: -2253.65, z: 348.67, scale: 5.024, rotationY: 0.966814692820414, exclusionRadius: 105 },
+    { id: "6880-temuriylar-tarixi-davlat-muzeyi", name: "Temuriylar tarixi davlat muzeyi", file: "models/6880-temuriylar-tarixi-davlat-muzeyi.glb", x: 2.24, z: -292.55, scale: 4.7341, rotationY: 0.666814692820414, exclusionRadius: 31, fallback: "museum" },
+    { id: "7244-oq-machit", name: "Oq machit", file: "models/7244-oq-machit.glb", x: -315.3, z: -2707.15, scale: 5.024, rotationY: 2.37681469282041, exclusionRadius: 33 },
+    { id: "4980-islom-sivilizatsiyasi-markazi", name: "Islom sivilizatsiyasi markazi", file: "models/4980-islom-sivilizatsiyasi-markazi.glb", x: -3225.7, z: -2666.42, scale: 0.7503, rotationY: 0, exclusionRadius: 75 },
+    { id: "paxtakor-std", name: "Paxtakor stadioni", file: "models/paxtakor-std.glb", x: -1567.65, z: -497.8, scale: 0.7, rotationY: 0, exclusionRadius: 95, fallback: "stadium" },
+    { id: "bunyodkor", name: "Bunyodkor stadioni", file: "models/bunyodkor.glb", x: -5549.38, z: 3414.08, scale: 0.7, rotationY: 0, exclusionRadius: 130, fallback: "milliy" },
+  ];
+
+  // Karbon fiber bump/albedo naqshi (assets/model.glb dron korpusi uchun)
+  function carbonPattern() {
+    const c = canvas(64, 64),
+      g = c.getContext("2d");
+    g.fillStyle = "#181c22";
+    g.fillRect(0, 0, 64, 64);
+    for (let y = 0; y < 64; y += 8) {
+      for (let x = 0; x < 64; x += 8) {
+        const alt = ((x + y) / 8) % 2 === 0;
+        g.fillStyle = alt ? "#252b34" : "#12151a";
+        g.fillRect(x, y, 7, 3);
+        g.fillStyle = alt ? "#151920" : "#2b323d";
+        g.fillRect(x, y + 4, 7, 3);
+      }
+    }
+    return c;
+  }
+
+  // GLTFLoader + ixtiyoriy DRACOLoader yaratish (vendor/ ichida mavjud bo'lsa)
+  function createGLTFLoader() {
+    const Loader = (typeof T !== "undefined" && T.GLTFLoader) || window.GLTFLoader;
+    if (!Loader) return null;
+    const loader = new Loader();
+    const Draco = (typeof T !== "undefined" && T.DRACOLoader) || window.DRACOLoader;
+    if (Draco && typeof loader.setDRACOLoader === "function") {
+      try {
+        const draco = new Draco();
+        draco.setDecoderPath("/game/assets/draco/");
+        loader.setDRACOLoader(draco);
+      } catch (e) {
+        console.warn("DRACOLoader", e.message);
+      }
+    }
+    return loader;
+  }
+
   function terrain(data, size, buildWater = false) {
     const c = canvas(size),
       g = c.getContext("2d", { willReadFrequently: true }),
@@ -156,7 +225,6 @@ const City = (() => {
     }
     Surface.illuminate(g, data);
     if (!buildWater) return { map: c, trees };
-    // Water and streams on a half-size transparent layer for the reflective water surface.
     const half = size >> 1,
       wc = canvas(half),
       wg = wc.getContext("2d");
@@ -221,7 +289,6 @@ const City = (() => {
       }
       g.restore();
     }
-    // Periodic profiles keep the horizon continuous through a full rotation.
     for (let i = 0; i < 4; i++) {
       g.beginPath();
       g.moveTo(0, 598);
@@ -244,7 +311,7 @@ const City = (() => {
     g.fillRect(0, 487, 2048, 537);
     return c;
   }
-  // Grain is baked once, never regenerated during flight.
+
   function weather(g, rand, amount) {
     const im = g.getImageData(0, 0, g.canvas.width, g.canvas.height);
     for (let i = 0; i < im.data.length; i += 4) {
@@ -253,6 +320,7 @@ const City = (() => {
     }
     g.putImageData(im, 0, 0);
   }
+
   function facade() {
     const c = canvas(512, 256),
       g = c.getContext("2d"),
@@ -306,6 +374,7 @@ const City = (() => {
     weather(g, rand, 14);
     return c;
   }
+
   function roofSurface() {
     const c = canvas(512),
       g = c.getContext("2d"),
@@ -352,7 +421,7 @@ const City = (() => {
     }
     return c;
   }
-  // One transparent atlas for the vertical sprays and the overhead crown.
+
   function foliage() {
     const c = canvas(512, 256),
       g = c.getContext("2d"),
@@ -391,12 +460,12 @@ const City = (() => {
     }
     return c;
   }
+
   function crownGeometry() {
     const xyz = [],
       uv = [],
       normals = [],
       index = [];
-    // Cross three vertical cards, then cap the centre for views straight down.
     for (let k = 0; k < 4; k++) {
       const a = (k * PI) / 3,
         top = k === 3;
@@ -423,8 +492,8 @@ const City = (() => {
     geo.setIndex(index);
     return geo;
   }
+
   function sedanGeometry(profile) {
-    // Each longitudinal section gives z, half width, sill and roof heights.
     const xyz = [],
       idx = [];
     for (const [z, w, b, h] of profile) xyz.push(-w, b, z, w, b, z, w * 0.89, h, z, -w * 0.89, h, z);
@@ -442,6 +511,7 @@ const City = (() => {
     geo.computeVertexNormals();
     return geo;
   }
+
   function rotorBlur() {
     const c = canvas(128),
       g = c.getContext("2d");
@@ -460,8 +530,7 @@ const City = (() => {
     g.fillRect(0, 0, 128, 128);
     return c;
   }
-  // Stream the visible World Imagery tiles directly from Esri. Local ground is
-  // always rendered underneath and remains usable in an offline WebView.
+
   function worldImagery(scene, renderer, [lon0, lat0], mobile, stream) {
     const base = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/";
     const credit = document.getElementById("esri");
@@ -489,8 +558,6 @@ const City = (() => {
       t.plane.geometry.dispose();
     }
     function drape(t, image) {
-      // Let mapped lanes and vehicle paths show through the photo. This mask
-      // is prepared once per incoming tile, never on each animation frame.
       const side = mobile ? 384 : 512;
       const patch = canvas(side),
         g = patch.getContext("2d");
@@ -591,18 +658,15 @@ const City = (() => {
           for (const t of visible.values()) release(t);
           visible.clear();
           zoom = 0;
-          credit.hidden = true;
+          if (credit) credit.hidden = true;
         }
         return;
       }
-      // Hysteresis keeps the camera from alternating levels at the altitude threshold.
       const level = alt < (zoom === 16 ? 180 : 155) ? 16 : 15;
       const n = 2 ** level;
       const radius = (mobile ? 451 : 630) * (65536 / n);
       const moved = zoom !== level || Math.hypot(lastX - x, lastZ - z) > 26;
       if (moved) {
-        // Retain only the central tiles during a level change, releasing them
-        // after the replacement has faded in or after a short network timeout.
         const nearby = Math.hypot(lastX - x, lastZ - z) < radius;
         if (!nearby || zoom !== level) {
           for (const t of outgoing.splice(0)) release(t);
@@ -665,7 +729,6 @@ const City = (() => {
           t.plane.material.opacity = Flight.clamp((now - t.loaded) / 360, 0, 1);
           if (outgoing.length && Math.abs(t.x - x) <= t.w / 2 && Math.abs(t.z - z) <= t.h / 2)
             fadeAt = Math.min(fadeAt, t.loaded + 120);
-          // Feather at the perimeter in world coordinates, including shared edges.
           if (moved || added) {
             const { position, color } = t.plane.geometry.attributes;
             for (let u = 0; u < position.count; u++) {
@@ -685,7 +748,7 @@ const City = (() => {
           for (const t of outgoing) t.plane.material.opacity = t.opacity * (1 - mix);
         }
       }
-      if (credit.hidden === show) credit.hidden = !show;
+      if (credit && credit.hidden === show) credit.hidden = !show;
       if (navigator.onLine === false || now < retryAt || active >= parallel || !pending.length) return;
       const distance = (t) => (t.x - x) ** 2 + (t.z - z) ** 2;
       pending.sort((a, b) => distance(a) - distance(b));
@@ -696,6 +759,7 @@ const City = (() => {
     }
     return update;
   }
+
   function init3D(host, data, stream, region) {
     const renderer = new T.WebGLRenderer({
       antialias: !low(),
@@ -738,7 +802,7 @@ const City = (() => {
     let dirtyShadow = true,
       lastShadow = -Infinity;
     scene.add(sun.target);
-    // Static casters allow us to reuse this map until new blocks enter the view.
+
     function followSun(x, z, now) {
       const q = mobile ? 40 : 24;
       const a = Math.round(x / q) * q,
@@ -755,6 +819,7 @@ const City = (() => {
       lastShadow = now;
       dirtyShadow = false;
     }
+
     const imagery = worldImagery(scene, renderer, region.center, mobile, stream);
     const skyLight = new T.HemisphereLight(0xdceeff, 0x5d6e58, 1.35);
     scene.add(skyLight, sun);
@@ -785,7 +850,6 @@ const City = (() => {
       }),
     );
     skybox.renderOrder = -2;
-    // Sky is a regular UV texture in the skybox, while PMREM supplies the reflective water.
     const lighting = skyTex.clone();
     lighting.mapping = T.EquirectangularReflectionMapping;
     const pmrem = new T.PMREMGenerator(renderer);
@@ -836,6 +900,19 @@ const City = (() => {
       ground.emissive.setHex(night ? 0xfff5e9 : 0);
       ground.emissiveIntensity = night ? 0.88 : 0;
     }
+
+    // Yuklangan realistik 3D binolar exclusionRadius ro'yxati
+    const activeExclusions = [];
+    function isExcludedBuilding(p) {
+      if (!activeExclusions.length) return false;
+      const bx = p[2],
+        bz = p[3];
+      for (const [ex, ez, er] of activeExclusions) {
+        if ((bx - ex) ** 2 + (bz - ez) ** 2 < er * er) return true;
+      }
+      return false;
+    }
+
     const tiles = new Set(),
       streets = new Map();
     function attach(data) {
@@ -922,6 +999,7 @@ const City = (() => {
         }
       }
     }
+
     const bodyShape = sedanGeometry([
       [-2.33, 0.79, 0.23, 0.77],
       [-1.9, 0.93, 0.18, 0.89],
@@ -961,6 +1039,7 @@ const City = (() => {
     for (let i = 0; i < 1300; i++)
       signals.setColorAt(i, paintColor.setHex(i % 2 ? 0xff441c : 0xfff1b5));
     scene.add(traffic, cabins, signals);
+
     function trafficTick(x, z, t) {
       let n = 0;
       trafficLoop: for (const paths of streets.values())
@@ -993,6 +1072,7 @@ const City = (() => {
       cabins.instanceMatrix.needsUpdate = true;
       traffic.instanceMatrix.needsUpdate = true;
     }
+
     const treeGeo = crownGeometry(),
       trunkGeo = new T.CylinderGeometry(0.036, 0.075, 1.12, 6, 1, true);
     trunkGeo.translate(0, 0.56, 0);
@@ -1017,7 +1097,17 @@ const City = (() => {
     });
     const treePalette = [0x465b36, 0x364a2e, 0x55683d, 0x637345];
     const transform = new T.Object3D();
+
     function form(tile) {
+      if (tile.group) {
+        scene.remove(tile.group);
+        for (const obj of tile.group.children) {
+          if (obj.isInstancedMesh) obj.dispose();
+          else obj.geometry.dispose();
+        }
+        tile.group = null;
+        tile.trunks = null;
+      }
       const group = new T.Group(),
         pos = [],
         idx = [],
@@ -1029,7 +1119,7 @@ const City = (() => {
         ruv = [];
       const tint = new T.Color();
       for (const p of tile.homes) {
-        // The mapped footprint of Nest One includes the entire podium.
+        if (isExcludedBuilding(p)) continue;
         const h = isNest(p) ? 19 : p[0],
           n = p.length / 2 - 1;
         if (h === 375) continue;
@@ -1037,7 +1127,6 @@ const City = (() => {
         const vertices = [];
         const colorIndex = Math.abs(17 * p[2] + 31 * p[3]) % 6;
         const top = tint.setHex(h >= 45 ? 0xcfe0e3 : roofColors[colorIndex]);
-        // Align the roof membrane with the building instead of the city grid.
         const angle = Math.atan2(p[5] - p[3], p[4] - p[2]),
           span = 45 + colorIndex * 5;
         const ax = cos(angle) / span,
@@ -1059,7 +1148,6 @@ const City = (() => {
             return Math.abs(a.dot(b)) < 0.42 * a.length() * b.length();
           });
         if (pitched) {
-          // Hipped roof with a shorter ridge along the longest axis.
           roof.length = base * 3;
           rc.length = base * 3;
           ruv.length = base * 2;
@@ -1195,7 +1283,6 @@ const City = (() => {
     const ivory = 0xe8e7df,
       steel = 0x607786,
       red = 0xe74321;
-    // Polished metal finish for the tower shell.
     const towerIvory = new T.MeshStandardMaterial({ color: ivory, roughness: 0.35, metalness: 0.7 });
     const tower = group(scene, 428, 0, -3775);
     for (let j = 0; j < 3; j++) {
@@ -1240,7 +1327,6 @@ const City = (() => {
       const a = (i * TAU) / 18;
       box(tower, towerIvory, 19 * sin(a), 113, 19 * cos(a), 0.64, 12, 0.65);
     }
-    // Tashkent City. Three stepped glazed volumes on a shared low podium.
     const nest = group(scene, -2321, 0, -41);
     nest.rotation.y = -0.081;
     const panes = canvas(256, 512),
@@ -1278,7 +1364,6 @@ const City = (() => {
       box(nest, curtain, x, 40, 0, 37, 50, 41);
       box(nest, ivory, x, 66, 0, 38, 2, 43);
     }
-    // Chorsu bazaar, glazed turquoise mosaic dome and roof lantern.
     const bazaar = group(scene, -3729, 0, -1675);
     const mosaic = canvas(512, 128),
       glaze = mosaic.getContext("2d");
@@ -1364,7 +1449,6 @@ const City = (() => {
         for (const side of [-1, 1]) box(place, ivory, side * 19, 17.6, k * 44, 0.75, 0.2, 16);
       }
     }
-    // Openwork screen on the two wings of the Hotel Uzbekistan.
     const hotel = group(scene, 0, 0, 0);
     for (const [ax, az, bx, bz] of [
       [232, 0, 248, 36],
@@ -1376,16 +1460,180 @@ const City = (() => {
       for (let i = -4; i <= 4; i++) box(wing, ivory, (i * span) / 9, 37, 0, 0.72, 62, 1.2);
       for (let j = 0; j < 13; j++) box(wing, 0xeadfbf, 0, 7 + j * 5, 0, span, 0.95, 1.25);
     }
-    const blurMap = texture(rotorBlur());
-    const plane = makeDrone(false),
-      ghost = makeDrone(true);
-    for (const landmark of [tower, stadium, palace, museum, hotel, nest, bazaar, milliy]) {
+
+    const fallbackLandmarks = { tower, stadium, palace, museum, hotel, nest, bazaar, milliy };
+    const replacedFallbacks = new Set();
+
+    for (const landmark of Object.values(fallbackLandmarks)) {
       landmark.traverse((obj) => {
         if (obj.isMesh && !obj.material.transparent) {
           obj.castShadow = obj.receiveShadow = true;
         }
       });
     }
+
+    // GLTFLoader + DRACOLoader (assets/models/*.glb va assets/model.glb uchun)
+    const gltfLoader = createGLTFLoader();
+    const landmarkStates = new Map();
+    const loadedLandmarkMats = [];
+
+    function updateLandmarks(x, z) {
+      if (!gltfLoader) return;
+      const loadRadius = mobile ? 1850 : 2400;
+      for (const item of LANDMARK_MODELS) {
+        const d = Math.hypot(item.x - x, item.z - z);
+        const st = landmarkStates.get(item.id);
+        if (st && st.obj) {
+          st.obj.visible = d < loadRadius + 300;
+          continue;
+        }
+        if (st || d > loadRadius) continue;
+        landmarkStates.set(item.id, { loading: true });
+        gltfLoader.load(
+          "/game/assets/" + item.file,
+          (gltf) => {
+            const obj = gltf.scene;
+            obj.position.set(item.x, 0, item.z);
+            obj.rotation.y = item.rotationY || 0;
+            obj.scale.setScalar(item.scale || 1);
+            const isNightModel = /night|light/i.test(item.file);
+            obj.traverse((child) => {
+              if (!child.isMesh) return;
+              child.castShadow = !mobile;
+              child.receiveShadow = true;
+              const mats = Array.isArray(child.material) ? child.material : [child.material];
+              for (const m of mats) {
+                if (m && isNightModel && m.emissive) {
+                  loadedLandmarkMats.push(m);
+                }
+              }
+            });
+            scene.add(obj);
+            landmarkStates.set(item.id, { obj, item });
+
+            // Agar muvaffaqiyatli yuklansa, eski primitive fallbackni o'chirish
+            if (item.fallback && fallbackLandmarks[item.fallback]) {
+              replacedFallbacks.add(item.fallback);
+              fallbackLandmarks[item.fallback].visible = false;
+            }
+            // Shu bino radiusidagi eski OSM qutilarni olib tashlash
+            if (item.exclusionRadius) {
+              activeExclusions.push([item.x, item.z, item.exclusionRadius]);
+              for (const tile of tiles) {
+                if (tile.group && Math.hypot(tile.x - item.x, tile.z - item.z) < 420 + item.exclusionRadius) {
+                  form(tile);
+                }
+              }
+            }
+            dirtyShadow = true;
+          },
+          undefined,
+          () => {
+            // Fayl topilmasa yoki xato bo'lsa, eski fallback jim ishlayveradi
+            landmarkStates.set(item.id, { failed: true });
+          },
+        );
+      }
+    }
+
+    const blurMap = texture(rotorBlur());
+    const carbonTex = texture(carbonPattern());
+    carbonTex.wrapS = carbonTex.wrapT = T.RepeatWrapping;
+    carbonTex.repeat.set(4, 4);
+
+    const plane = makeDrone(false),
+      ghost = makeDrone(true);
+
+    // assets/model.glb realistik dron modelini yuklash (2,928 uchburchak, DRACOsiz)
+    if (gltfLoader) {
+      gltfLoader.load(
+        "/game/assets/model.glb",
+        (gltf) => {
+          const root = gltf.scene;
+          const rotors = [];
+          const statusLights = [];
+          let gimbalPitch = null,
+            gimbalYaw = null;
+
+          // Modelni eski dron o'lchamiga moslash
+          const box3 = new T.Box3().setFromObject(root);
+          const sz = new T.Vector3();
+          box3.getSize(sz);
+          const maxDim = Math.max(sz.x, sz.y, sz.z) || 1;
+          root.scale.setScalar(3.5 / maxDim);
+          const center = new T.Vector3();
+          box3.getCenter(center);
+          root.position.sub(center.multiplyScalar(3.5 / maxDim));
+
+          root.traverse((obj) => {
+            const n = obj.name || "";
+            if (/^ROTOR_(FL|FR|RL|RR)$/i.test(n)) {
+              rotors.push({ obj, dir: /FL|RR/i.test(n) ? 1 : -1 });
+              // Pervanel motion-blur diski
+              const blur = mesh(
+                obj,
+                new T.PlaneGeometry(0.95, 0.95),
+                plain(0xffffff, {
+                  map: blurMap,
+                  side: T.DoubleSide,
+                  transparent: true,
+                  opacity: 0.65,
+                  depthWrite: false,
+                  toneMapped: false,
+                }),
+              );
+              blur.rotation.x = -PI / 2;
+            }
+            if (n === "Gimbal_Pitch") gimbalPitch = obj;
+            if (n === "Gimbal_Yaw") gimbalYaw = obj;
+
+            if (obj.isMesh) {
+              obj.castShadow = true;
+              obj.receiveShadow = true;
+              const mat = obj.material;
+              if (!mat) return;
+              const mn = mat.name || "";
+              if (/MAT_Body_Main|MAT_Arms/i.test(mn)) {
+                mat.color.setHex(0x20262f);
+                mat.map = carbonTex;
+                mat.bumpMap = carbonTex;
+                mat.bumpScale = 0.015;
+                mat.roughness = 0.36;
+                mat.metalness = 0.45;
+              } else if (/MAT_Motors|MAT_Gimbal/i.test(mn)) {
+                mat.roughness = 0.24;
+                mat.metalness = 0.85;
+              } else if (/MAT_Lens/i.test(mn)) {
+                mat.color.setHex(0x0b1622);
+                mat.roughness = 0.05;
+                mat.metalness = 0.9;
+              } else if (/MAT_Accent/i.test(mn)) {
+                mat.color.setHex(0xc94a1c);
+                mat.roughness = 0.32;
+                mat.metalness = 0.5;
+              } else if (/MAT_StatusLight|FrontLight_Diffuser/i.test(mn) || /Light_Diffuser|StatusLight/i.test(n)) {
+                if (mat.emissive) {
+                  statusLights.push(mat);
+                }
+              } else if (/MAT_Rotors/i.test(mn)) {
+                mat.transparent = true;
+                mat.opacity = 0.45;
+              }
+            }
+          });
+
+          // Eski primitive korpusni almashtirish
+          while (plane.body.children.length) plane.body.remove(plane.body.children[0]);
+          plane.body.add(root);
+          plane.glb = { rotors, gimbalPitch, gimbalYaw, statusLights };
+        },
+        undefined,
+        () => {
+          // model.glb yuklanmasa, eski makeDrone() qoladi
+        },
+      );
+    }
+
     function makeDrone(isGhost) {
       const ship = group(scene),
         body = group(ship),
@@ -1477,6 +1725,7 @@ const City = (() => {
       }
       return { ship, body, rotors, trails };
     }
+
     function hoop(color, r, broken = false) {
       const g = group(scene);
       for (const [size, opacity] of [
@@ -1510,11 +1759,13 @@ const City = (() => {
       g.teeth = teeth;
       return g;
     }
+
     const gate = hoop(0xd6ff22, 1),
       hazard = hoop(0xff3052, 31, true);
     const dots = Array.from({ length: 10 }, () =>
       mesh(scene, new T.OctahedronGeometry(1), plain(0x9cffff, { fog: false })),
     );
+
     let lastTileX = Infinity,
       lastTileZ = Infinity;
     function visible(x, z) {
@@ -1522,8 +1773,10 @@ const City = (() => {
       if (Math.hypot(x - lastTileX, z - lastTileZ) < 90) return;
       lastTileX = x;
       lastTileZ = z;
-      for (const part of [tower, stadium, palace, museum, hotel, nest, bazaar, milliy])
-        part.visible = Math.hypot(part.position.x - x, part.position.z - z) < 2110;
+      for (const [key, part] of Object.entries(fallbackLandmarks)) {
+        part.visible = !replacedFallbacks.has(key) && Math.hypot(part.position.x - x, part.position.z - z) < 2110;
+      }
+      updateLandmarks(x, z);
       const build = [];
       for (const tile of tiles) {
         const inside = Math.hypot(tile.x - x, tile.z - z) < (low() ? 1540 : 1990);
@@ -1543,6 +1796,7 @@ const City = (() => {
         }
       }
     }
+
     function resize() {
       renderer.setPixelRatio(
         quality *
@@ -1557,14 +1811,22 @@ const City = (() => {
       camera.updateProjectionMatrix();
     }
     resize();
+
     function drone(d, x, y, z, a, t, roll, scale) {
       d.ship.position.set(x, y, z);
       d.ship.rotation.set(0, -a, 0);
       d.body.rotation.set(-0.09 + sin(t * 2) * 0.026, 0, -roll * 0.34);
       d.body.position.y = sin(t * 3) * 0.07;
       d.ship.scale.setScalar(scale);
-      d.rotors.forEach((r, i) => (r.rotation.y = t * (i % 2 ? 1 : -1) * 43));
+      if (d.glb) {
+        for (const r of d.glb.rotors) r.obj.rotation.y = t * r.dir * 45;
+        if (d.glb.gimbalPitch) d.glb.gimbalPitch.rotation.x = 0.09 - sin(t * 2) * 0.02;
+        if (d.glb.gimbalYaw) d.glb.gimbalYaw.rotation.y = roll * 0.25;
+      } else {
+        d.rotors.forEach((r, i) => (r.rotation.y = t * (i % 2 ? 1 : -1) * 43));
+      }
     }
+
     const nightLights = [];
     function accent(parent, color, x, y, z, w, h, d) {
       const lamp = box(parent, plain(color, { toneMapped: false }), x, y, z, w, h, d);
@@ -1594,6 +1856,7 @@ const City = (() => {
       nightLights.push(cylinder(place, plain(0x6ce1ff), 0, 11, 0, 93.5, 93.5, 1.1, 48));
       nightLights[nightLights.length - 1].scale.z = 1.29;
     }
+
     const over = new T.Vector3();
     let lastNight;
     function lightingMode() {
@@ -1616,6 +1879,13 @@ const City = (() => {
       towers(night);
       signals.visible = night;
       for (const lamp of nightLights) lamp.visible = night;
+      for (const m of loadedLandmarkMats) m.emissiveIntensity = night ? 1.15 : 0.15;
+      if (plane.glb) {
+        for (const m of plane.glb.statusLights) {
+          m.emissive.setHex(night ? 0xff4422 : 0xaad4d2);
+          m.emissiveIntensity = night ? 2.2 : 0.5;
+        }
+      }
       for (const obj of [plane.body, ghost.body])
         obj.traverse((o) => {
           if (o.material?.emissive && o.material.color)
@@ -1634,7 +1904,6 @@ const City = (() => {
     }
     function refreshSurface(x, z) {
       if (horizon.paint()) backing.material.map.needsUpdate = true;
-      // Refresh the nearest dirty ground patch per frame, preserving all meshes.
       let best = null,
         range = Infinity;
       for (const tile of stream.ready.values())
@@ -1768,7 +2037,7 @@ const City = (() => {
       renderFilm: (world, eye) => renderer.render(world, eye),
     };
   }
-  // Software projection for Telegram WebViews without WebGL2.
+
   function initLite(host, data, stream) {
     const view = canvas(1),
       g = view.getContext("2d", { alpha: false, willReadFrequently: true });
@@ -1922,7 +2191,6 @@ const City = (() => {
   async function create(host, data, region) {
     const stream = Atlas.stream(region),
       minimap = Atlas.overview(region, data);
-    // A stalled tile request must not hold the loading screen forever.
     await Promise.race([stream.prime(428, -3000), new Promise((done) => setTimeout(done, 12000))]);
     const extras = { minimap, bounds: region.bounds, safeAltitude: stream.safeAltitude, region };
     if (typeof T !== "undefined" && typeof WebGL2RenderingContext !== "undefined") {
