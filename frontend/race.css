@@ -1,6 +1,6 @@
 :root {
   color-scheme: dark;
-  --hot: #dbff42;
+  --hot: #e4c171;
   --navy: #071525;
   --top: max(15px, env(safe-area-inset-top));
   --bottom: max(12px, env(safe-area-inset-bottom));
@@ -40,7 +40,14 @@ canvas {
   pointer-events: none;
 }
 #vignette {
-  background: linear-gradient(#06193070, transparent 22%, transparent 65%, #07193066);
+  background: radial-gradient(ellipse at 50% 46%, transparent 48%, #08111c30 82%, #02081264 113%);
+}
+#vignette::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: 0.035;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='144' height='144'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Cpath fill='%23fff' filter='url(%23n)' d='M0 0H144V144H0z'/%3E%3C/svg%3E");
 }
 #loading,
 #overlay {
@@ -87,9 +94,11 @@ button,
 #destination,
 #guidance,
 .meter {
-  background: #081a30d9;
-  border: 1px solid #d2eaff47;
-  border-radius: 14px;
+  background: linear-gradient(125deg, #27303ad1, #101821ce);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  border: 1px solid #e1ebf040;
+  border-radius: 9px;
   color: white;
   display: flex;
   align-items: center;
@@ -99,7 +108,9 @@ button,
   font-size: 15px;
   font-weight: 700;
   height: 46px;
-  box-shadow: 0 4px 16px #07152b22;
+  box-shadow:
+    inset 0 1px 0 #ffffff0d,
+    0 3px 12px #02091124;
 }
 button {
   cursor: pointer;
@@ -334,11 +345,11 @@ footer a {
 }
 #destination {
   top: calc(var(--top) + 55px);
-  background: #071629bf;
+  background: #111b24b8;
   height: 32px;
   font-size: 13px;
   font-weight: 700;
-  border-radius: 25px;
+  border-radius: 8px;
   max-width: 94vw;
   overflow: hidden;
 }
@@ -399,7 +410,7 @@ footer a {
 .ctrl button {
   height: 62px;
   width: 65px;
-  border-radius: 20px;
+  border-radius: 11px;
 }
 .ctrl svg {
   width: 29px;
@@ -696,7 +707,7 @@ article {
 }
 #camMode[aria-pressed="true"],
 #resetLook.rotated {
-  background: #dfff56;
+  background: var(--hot);
   color: #0b2130;
 }
 #sectorStatus {
@@ -864,7 +875,7 @@ body.night {
   color: #ffcfa2;
 }
 .night #vignette {
-  background: radial-gradient(ellipse at center, transparent 45%, #00081455 100%);
+  background: radial-gradient(ellipse at 50% 48%, transparent 47%, #01061053 105%);
 }
 .night #camMode[aria-pressed="true"],
 .night #resetLook.rotated {
@@ -1050,4 +1061,82 @@ body.night {
 }
 #film:not([hidden]) ~ footer {
   display: none;
+}
+
+#hud .glass,
+.meter,
+#cameraReadout,
+#hud.pilot #destination {
+  font-family: ui-monospace, "Roboto Mono", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+#hud .glass {
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+#courseReadout {
+  border-color: #cddbe19e;
+  background: linear-gradient(90deg, #0b131bb8, #0b131b35);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+#hud .meter {
+  font-size: 14px;
+}
+#hud .ctrl button {
+  border-radius: 11px;
+}
+#viewButtons button {
+  border-radius: 8px;
+}
+#esri {
+  font-size: 10px;
+  background: #08111dbc;
+  padding: 0 4px;
+  border-radius: 3px;
+}
+footer {
+  filter: drop-shadow(0 1px 2px #0009);
+}
+@media (max-width: 610px) {
+  #esri {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 14px;
+    line-height: 12px;
+  }
+  #hud .meter {
+    font-size: 12px;
+  }
+  .ctrl,
+  .meter {
+    bottom: calc(var(--bottom) + 19px);
+  }
+  #home .selection {
+    bottom: max(calc(var(--bottom) + 22px), 5%);
+  }
+}
+@media (max-height: 400px) and (max-width: 610px) and (orientation: landscape) {
+  .ctrl,
+  .meter {
+    bottom: calc(var(--bottom) + 27px);
+  }
+  #home .selection {
+    bottom: 30px;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  #hud .glass,
+  #hud .meter,
+  #courseReadout,
+  #destination,
+  button:not(.primary):not([data-key="boost"]):not([aria-pressed="true"]) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background-color: #0d1823;
+  }
+  #vignette::after {
+    display: none;
+  }
 }

@@ -16,7 +16,7 @@ const City = (() => {
       return seed / 4294967296;
     };
   }
-  const low = () => Math.min(innerWidth, innerHeight) < 600;
+  const low = () => Math.min(innerWidth, innerHeight) < 600 || matchMedia("(pointer:coarse)").matches;
   const isNest = (p) => p[0] === 195 && Math.abs(p[2] + 2321) < 102 && Math.abs(p[3] + 41) < 44;
   function terrain(data, size, buildWater = false) {
     const c = canvas(size),
@@ -38,7 +38,7 @@ const City = (() => {
     }
     for (const p of data.parks) {
       trace(p);
-      g.fillStyle = ["#5f7f55", "#6d8a4d", "#64905f", "#4f7c5f", "#6b8a4a"][Math.floor(random() * 5)];
+      g.fillStyle = ["#465b36", "#637345", "#55683d", "#364a2e", "#67704d"][Math.floor(random() * 5)];
       g.fill();
       for (let i = 0; i < p.length; i += 4) {
         tree(p[i] + random() * 9, p[i + 1] + random() * 9);
@@ -99,12 +99,12 @@ const City = (() => {
         g.lineWidth = pass === 0 ? p[0] + 4 : pass === 1 ? p[0] : 1.05;
         g.strokeStyle =
           pass === 0
-            ? "#ead9c1"
+            ? "#acaa9a99"
             : pass === 1
               ? p[0] <= 3
-                ? "#e9ddc5"
+                ? "#b4aca099"
                 : p[0] < 7
-                  ? "#adaea4"
+                  ? "#95958ccd"
                   : "#45494f"
               : "#f6f1d1";
         g.stroke();
@@ -123,7 +123,7 @@ const City = (() => {
       }
     }
     g.setLineDash([]);
-    g.fillStyle = "#16273f6a";
+    g.fillStyle = "#16273f2e";
     for (const p of data.buildings) {
       const h = isNest(p) ? 19 : Math.min(120, p[0]);
       const dx = -0.64 * h,
@@ -149,7 +149,7 @@ const City = (() => {
       g.beginPath();
       g.arc(t[0] - 5, t[1] + 4, t[2] + 0.8, 0, TAU);
       g.fill();
-      g.fillStyle = random() < 0.5 ? "#518751" : "#42855c";
+      g.fillStyle = random() < 0.5 ? "#465b36" : "#364a2e";
       g.beginPath();
       g.arc(t[0], t[1], t[2], 0, TAU);
       g.fill();
@@ -186,13 +186,13 @@ const City = (() => {
     const c = canvas(2048, 1024),
       g = c.getContext("2d", { willReadFrequently: true }),
       random = rng(41);
-    const grad = g.createLinearGradient(0, 125, 0, 525);
+    const grad = g.createLinearGradient(0, 125, 0, 517);
     for (const [f, col] of [
-      [0, "#2580ca"],
-      [0.48, "#64b7ed"],
-      [0.8, "#b6e5ff"],
-      [0.97, "#ffefd5"],
-      [1, "#c9dfe5"],
+      [0, "#385e82"],
+      [0.48, "#6b94b2"],
+      [0.8, "#a8c2d2"],
+      [0.97, "#d5d9d6"],
+      [1, "#b6cad6"],
     ])
       grad.addColorStop(f, col);
     g.fillStyle = grad;
@@ -229,51 +229,484 @@ const City = (() => {
         const a = (x * TAU) / 2048;
         let h = 0;
         for (let j = 0; j < 6; j++) h += sin((9 + i + j * 3) * 2 ** j * a + i * 4 + j) * 0.52 ** j;
-        const relief = 0.12 + 0.88 * (0.5 - 0.5 * cos(a + 0.6)) ** 2;
-        g.lineTo(x, 513 + 4 * i - relief * (1 - i * 0.2) * (20 + 8 * h));
+        const relief = 0.19 + 0.81 * (0.5 - 0.5 * cos(a + 0.6)) ** 2;
+        g.lineTo(x, 508 + 3 * i - relief * (1 - i * 0.2) * (20 + 8 * h));
       }
       g.lineTo(2048, 598);
       g.closePath();
       g.fillStyle = ["#afc7d884", "#9bb7ce9d", "#a5bece", "#b8cfd8"][i];
       g.fill();
     }
-    const haze = g.createLinearGradient(0, 487, 0, 537);
-    haze.addColorStop(0, "#bdd6dd00");
-    haze.addColorStop(1, "#bdd6dd");
+    const haze = g.createLinearGradient(0, 487, 0, 515);
+    haze.addColorStop(0, "#b6cad600");
+    haze.addColorStop(1, "#b6cad6");
     g.fillStyle = haze;
     g.fillRect(0, 487, 2048, 537);
     return c;
   }
+  // Grain is baked once, never regenerated during flight.
+  function weather(g, rand, amount) {
+    const im = g.getImageData(0, 0, g.canvas.width, g.canvas.height);
+    for (let i = 0; i < im.data.length; i += 4) {
+      const variation = (rand() + rand() - 1) * amount;
+      for (let c = 0; c < 3; c++) im.data[i + c] += variation;
+    }
+    g.putImageData(im, 0, 0);
+  }
   function facade() {
-    const c = canvas(128, 64),
-      ctx = c.getContext("2d"),
-      rand = rng(9);
-    ctx.fillStyle = "#fffefa";
-    ctx.fillRect(0, 0, 128, 64);
-    for (let y = 0; y < 64; y += 16) {
-      ctx.fillStyle = "#d6d8dd";
-      ctx.fillRect(0, y + 14, 128, 2);
-      for (let x = 0; x < 128; x += 16) {
-        ctx.fillStyle = rand() > 0.66 ? "#769cb3" : "#52738f";
-        ctx.fillRect(x + 2, y + 2, 12, 10);
-        ctx.fillStyle = "#304963";
-        ctx.fillRect(x + 2, y + 2, 12, 2);
-        ctx.fillStyle = "#cedfe7";
-        ctx.fillRect(x + 8, y + 3, 1, 9);
-        ctx.fillStyle = "#fbebc866";
-        ctx.fillRect(x + 2, y + 10, 12, 2);
+    const c = canvas(512, 256),
+      g = c.getContext("2d"),
+      rand = rng(905);
+    g.fillStyle = "#baafa0";
+    g.fillRect(0, 0, 512, 256);
+    for (let y = 0; y < 256; y += 64)
+      for (let x = 0; x < 512; x += 64) {
+        const plaster = g.createLinearGradient(x, y, x + 3, y + 64);
+        plaster.addColorStop(0, "#aeaba3");
+        plaster.addColorStop(0.16, "#d6cec0");
+        plaster.addColorStop(0.94, rand() < 0.55 ? "#c6beb3" : "#d1c7b6");
+        plaster.addColorStop(1, "#aba499");
+        g.fillStyle = plaster;
+        g.fillRect(x, y, 63, 63);
+        g.fillStyle = "#ffffff37";
+        g.fillRect(x, y + 2, 63, 1);
+        for (let j = 0; j < 16; j++) {
+          g.fillStyle = "rgba(72,57,33," + rand() * 0.1 + ")";
+          g.fillRect(x + 8 + rand() * 46, y + 51, rand() * 2, rand() * 12);
+        }
+        g.fillStyle = "#514c45";
+        g.fillRect(x + 9, y + 9, 46, 44);
+        g.fillStyle = "#89857c";
+        g.fillRect(x + 11, y + 12, 43, 40);
+        g.fillStyle = "#c4bfb3";
+        g.fillRect(x + 12, y + 14, 40, 36);
+        const reflection = g.createLinearGradient(0, y + 15, 0, y + 49);
+        const tint = rand();
+        reflection.addColorStop(0, "#30414a");
+        reflection.addColorStop(0.1, tint < 0.3 ? "#78929b" : "#96adb6");
+        reflection.addColorStop(0.58, tint < 0.6 ? "#596c73" : "#485c65");
+        reflection.addColorStop(1, "#253237");
+        for (const u of [x + 14, x + 33]) {
+          g.fillStyle = reflection;
+          g.fillRect(u, y + 15, 17, 33);
+          g.fillStyle = "#23292d";
+          g.fillRect(u, y + 23, 17, 1);
+          g.fillStyle = "#171e2459";
+          g.fillRect(u, y + 15, 2, 33);
+          if (rand() < 0.29) {
+            g.fillStyle = "#c8beaa8a";
+            g.fillRect(u, y + 16, 17, 6 + rand() * 23);
+          }
+        }
+        g.fillStyle = "#51463765";
+        g.fillRect(x + 7, y + 52, 48, 4);
+        g.fillStyle = "#e2ddd5";
+        g.fillRect(x + 8, y + 50, 48, 2);
+      }
+    weather(g, rand, 14);
+    return c;
+  }
+  function roofSurface() {
+    const c = canvas(512),
+      g = c.getContext("2d"),
+      rand = rng(112);
+    g.fillStyle = "#99958d";
+    g.fillRect(0, 0, 512, 512);
+    for (let y = 0; y < 512; y += 32) {
+      g.fillStyle = rand() < 0.5 ? "#493e3611" : "#f7f5ee13";
+      g.fillRect(0, y, 512, 32);
+      g.fillStyle = "#27241b49";
+      g.fillRect(0, y, 512, 1);
+      g.fillRect(Math.floor(rand() * 512), y, 1, 32);
+      g.fillStyle = "#fef9f639";
+      g.fillRect(0, y + 1, 512, 1);
+    }
+    for (let k = 0; k < 75; k++) {
+      const x = rand() * 512,
+        y = rand() * 512;
+      g.fillStyle = "#5546330e";
+      g.fillRect(x, y, rand() * 50, rand() * 31);
+    }
+    weather(g, rand, 48);
+    for (const [x, y, w, h] of [
+      [58, 86, 28, 32],
+      [92, 86, 28, 32],
+      [126, 86, 28, 32],
+      [336, 312, 34, 42],
+      [376, 312, 34, 42],
+      [182, 412, 21, 25],
+    ]) {
+      g.fillStyle = "#3d393582";
+      g.fillRect(x - 8, y + 7, w + 4, h);
+      g.fillStyle = "#555653";
+      g.fillRect(x - 2, y + 1, w + 3, h + 2);
+      g.fillStyle = "#bcbdb5";
+      g.fillRect(x, y, w, h);
+      g.fillStyle = "#404343";
+      g.beginPath();
+      g.arc(x + w / 2, y + w / 2, w * 0.38, 0, TAU);
+      g.fill();
+      g.fillStyle = "#a3a5a3";
+      for (let j = 3; j < w - 2; j += 3) g.fillRect(x + j, y + 2, 1, h - 4);
+      g.fillRect(x + 3, y + h - 6, w - 6, 2);
+    }
+    return c;
+  }
+  // One transparent atlas for the vertical sprays and the overhead crown.
+  function foliage() {
+    const c = canvas(512, 256),
+      g = c.getContext("2d"),
+      rand = rng(137);
+    for (let layer = 0; layer < 2; layer++) {
+      const cx = 128 + layer * 256;
+      const lobes = [];
+      for (let i = 0; i < 39; i++) {
+        const angle = i * 2.4,
+          rad = Math.sqrt((i + 0.5) / 39) * (80 + rand() * 13);
+        const x = cx + cos(angle) * rad,
+          y = 128 + sin(angle) * rad;
+        lobes.push([x, y, 18 + rand() * 14]);
+        g.lineWidth = 1 + rand() * 2.4;
+        g.strokeStyle = "#7f6952";
+        g.beginPath();
+        g.moveTo(cx, layer ? 128 : 245);
+        g.quadraticCurveTo(cx, 148, x, y);
+        g.stroke();
+      }
+      lobes.sort((a, b) => b[1] - a[1]);
+      for (const [x, y, r] of lobes) {
+        const light = (0.86 + rand() * 0.23) * (layer ? 1.09 : 1.16 - y * 0.0012);
+        for (let k = 0; k < 195; k++) {
+          const a = rand() * TAU,
+            s = rand() ** 0.54 * r,
+            dx = cos(a) * s,
+            dy = sin(a) * s;
+          const l = Math.min(255, Math.round(light * (195 + rand() * 75 - dy * 1.8 + dx * 0.6)));
+          g.fillStyle = "rgb(" + l + "," + l + "," + Math.round(l * 0.91) + ")";
+          g.beginPath();
+          g.ellipse(x + dx, y + dy, 1.6 + rand() * 3, 0.95 + rand() * 2.4, a, 0, TAU);
+          g.fill();
+        }
       }
     }
     return c;
   }
-  function init3D(host, data, stream) {
+  function crownGeometry() {
+    const xyz = [],
+      uv = [],
+      normals = [],
+      index = [];
+    // Cross three vertical cards, then cap the centre for views straight down.
+    for (let k = 0; k < 4; k++) {
+      const a = (k * PI) / 3,
+        top = k === 3;
+      for (const [u, v] of [
+        [0, 0],
+        [1, 0],
+        [1, 1],
+        [0, 1],
+      ]) {
+        const x = (2 * u - 1) * (top ? 0.94 : 1.1),
+          z = (1 - 2 * v) * 0.94;
+        if (top) xyz.push(x, 1.39 + x * 0.09, z);
+        else xyz.push(x * cos(a), 0.29 + v * 2.06, x * sin(a));
+        uv.push((top ? 0.5 : 0) + 0.01 + u * 0.48, 0.01 + 0.98 * v);
+        normals.push(top ? 0 : x * cos(a) * 0.5, 1, top ? 0 : x * sin(a) * 0.5);
+      }
+      const i = k * 4;
+      index.push(i, i + 1, i + 2, i, i + 2, i + 3);
+    }
+    const geo = new T.BufferGeometry();
+    geo.setAttribute("position", new T.Float32BufferAttribute(xyz, 3));
+    geo.setAttribute("normal", new T.Float32BufferAttribute(normals, 3));
+    geo.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
+    geo.setIndex(index);
+    return geo;
+  }
+  function sedanGeometry(profile) {
+    // Each longitudinal section gives z, half width, sill and roof heights.
+    const xyz = [],
+      idx = [];
+    for (const [z, w, b, h] of profile) xyz.push(-w, b, z, w, b, z, w * 0.89, h, z, -w * 0.89, h, z);
+    for (let i = 0; i < profile.length - 1; i++)
+      for (let j = 0; j < 4; j++) {
+        const a = i * 4 + j,
+          b = i * 4 + ((j + 1) % 4);
+        idx.push(a, b, b + 4, a, b + 4, a + 4);
+      }
+    const n = xyz.length / 3 - 4;
+    idx.push(0, 2, 1, 0, 3, 2, n, n + 1, n + 2, n, n + 2, n + 3);
+    const geo = new T.BufferGeometry();
+    geo.setAttribute("position", new T.Float32BufferAttribute(xyz, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    return geo;
+  }
+  function rotorBlur() {
+    const c = canvas(128),
+      g = c.getContext("2d");
+    const radial = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    for (const [at, a] of [
+      [0, 0],
+      [0.14, 0.06],
+      [0.28, 0.28],
+      [0.64, 0.16],
+      [0.86, 0.12],
+      [0.94, 0.22],
+      [1, 0],
+    ])
+      radial.addColorStop(at, "rgba(193,201,205," + a + ")");
+    g.fillStyle = radial;
+    g.fillRect(0, 0, 128, 128);
+    return c;
+  }
+  // Stream the visible World Imagery tiles directly from Esri. Local ground is
+  // always rendered underneath and remains usable in an offline WebView.
+  function worldImagery(scene, renderer, [lon0, lat0], mobile, stream) {
+    const base = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/";
+    const credit = document.getElementById("esri");
+    const visible = new Map();
+    const outgoing = [];
+    let fadeAt = 0;
+    const parallel = mobile ? 2 : 3;
+    let active = 0,
+      errors = 0,
+      retryAt = 0,
+      lastX = Infinity,
+      lastZ = Infinity,
+      zoom = 0;
+    const lon = (x) => lon0 + x / 83616;
+    const lat = (z) => lat0 - z / 111100;
+    const worldX = (i, n) => ((360 * i) / n - 180 - lon0) * 83616;
+    const worldZ = (j, n) =>
+      (lat0 - (Math.atan(Math.sinh(PI * (1 - (2 * j) / n))) * 180) / PI) * 111100;
+    function release(t) {
+      t.controller?.abort();
+      if (!t.plane) return;
+      scene.remove(t.plane);
+      t.plane.material.map.dispose();
+      t.plane.material.dispose();
+      t.plane.geometry.dispose();
+    }
+    function drape(t, image) {
+      // Let mapped lanes and vehicle paths show through the photo. This mask
+      // is prepared once per incoming tile, never on each animation frame.
+      const side = mobile ? 384 : 512;
+      const patch = canvas(side),
+        g = patch.getContext("2d");
+      g.drawImage(image, 0, 0, side, side);
+      const left = t.x - t.w * 0.5,
+        top = t.z - t.h * 0.5;
+      g.scale(side / t.w, side / t.h);
+      g.translate(-left, -top);
+      g.globalCompositeOperation = "destination-out";
+      g.lineCap = g.lineJoin = "round";
+      for (const sector of stream.ready.values()) {
+        const [x, z, r, b] = sector.bounds;
+        if (r < left || b < top || x > left + t.w || z > top + t.h) continue;
+        for (const p of sector.roads) {
+          const width = p[0];
+          if (width < 5 || width > 30) continue;
+          g.beginPath();
+          g.moveTo(p[1], p[2]);
+          for (let k = 3; k < p.length; k += 2) g.lineTo(p[k], p[k + 1]);
+          g.lineWidth = width;
+          g.strokeStyle = width >= 10 ? "#000a" : "#0006";
+          g.stroke();
+        }
+      }
+      return patch;
+    }
+    function mount(t, image) {
+      const map = new T.CanvasTexture(drape(t, image));
+      map.colorSpace = T.SRGBColorSpace;
+      map.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+      map.needsUpdate = true;
+      const geo = new T.PlaneGeometry(t.w, t.h, 6, 6);
+      geo.rotateX(-PI / 2);
+      const colors = new Float32Array(geo.attributes.position.count * 4).fill(1);
+      geo.setAttribute("color", new T.Float32BufferAttribute(colors, 4));
+      const mat = new T.MeshStandardMaterial({
+        map,
+        roughness: 0.94,
+        vertexColors: true,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+      t.plane = new T.Mesh(geo, mat);
+      t.plane.position.set(t.x, 0, t.z);
+      t.plane.receiveShadow = true;
+      t.loaded = performance.now();
+      mat.opacity = 0;
+      t.plane.renderOrder = -1;
+      scene.add(t.plane);
+    }
+    async function load(t) {
+      active++;
+      const ctrl = (t.controller = new AbortController());
+      const timer = setTimeout(() => ctrl.abort(), 7000);
+      let localURL;
+      try {
+        const res = await fetch(base + t.key, {
+          mode: "cors",
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
+          cache: "no-store",
+          signal: ctrl.signal,
+        });
+        if (!res.ok || !res.headers.get("Content-Type")?.startsWith("image/"))
+          throw Error("Imagery unavailable");
+        const img = new Image();
+        localURL = URL.createObjectURL(await res.blob());
+        img.src = localURL;
+        await img.decode();
+        if (visible.get(t.key) !== t) return;
+        if (ctrl.signal.aborted) throw Error("Imagery timeout");
+        if (img.naturalWidth !== 256 || img.naturalHeight !== 256) throw Error("Invalid imagery");
+        t.image = img;
+        errors = 0;
+      } catch {
+        if (visible.get(t.key) === t) {
+          t.retryAt = performance.now() + 30000;
+          if (++errors >= parallel) {
+            retryAt = t.retryAt;
+            errors = 0;
+          }
+        }
+      } finally {
+        active--;
+        clearTimeout(timer);
+        if (localURL) URL.revokeObjectURL(localURL);
+        t.controller = null;
+      }
+    }
+    function update(x, z, alt, night) {
+      const now = performance.now();
+      if (night) {
+        if (zoom) {
+          for (const t of outgoing.splice(0)) release(t);
+          for (const t of visible.values()) release(t);
+          visible.clear();
+          zoom = 0;
+          credit.hidden = true;
+        }
+        return;
+      }
+      // Hysteresis keeps the camera from alternating levels at the altitude threshold.
+      const level = alt < (zoom === 16 ? 180 : 155) ? 16 : 15;
+      const n = 2 ** level;
+      const radius = (mobile ? 451 : 630) * (65536 / n);
+      const moved = zoom !== level || Math.hypot(lastX - x, lastZ - z) > 26;
+      if (moved) {
+        // Retain only the central tiles during a level change, releasing them
+        // after the replacement has faded in or after a short network timeout.
+        const nearby = Math.hypot(lastX - x, lastZ - z) < radius;
+        if (!nearby || zoom !== level) {
+          for (const t of outgoing.splice(0)) release(t);
+          if (nearby && zoom !== level) {
+            for (const [key, t] of visible) {
+              if (!t.plane || Math.abs(t.x - x) > t.w || Math.abs(t.z - z) > t.h) continue;
+              visible.delete(key);
+              t.plane.renderOrder = -2;
+              t.opacity = t.plane.material.opacity;
+              outgoing.push(t);
+            }
+            fadeAt = now + 6000;
+          }
+        }
+        lastX = x;
+        lastZ = z;
+        zoom = level;
+        const a = (n * (lon(x) + 180)) / 360,
+          b = (n * (1 - Math.asinh(Math.tan((lat(z) * PI) / 180)) / PI)) / 2;
+        const keep = new Set();
+        for (let i = Math.floor(a) - 2; i <= Math.floor(a) + 2; i++)
+          for (let j = Math.floor(b) - 2; j <= Math.floor(b) + 2; j++) {
+            const left = worldX(i, n),
+              right = worldX(i + 1, n),
+              north = worldZ(j, n),
+              south = worldZ(j + 1, n);
+            if (
+              Math.hypot(Math.max(0, left - x, x - right), Math.max(0, north - z, z - south)) >= radius
+            )
+              continue;
+            const key = level + "/" + j + "/" + i;
+            keep.add(key);
+            if (!visible.has(key))
+              visible.set(key, {
+                key,
+                x: (left + right) / 2,
+                z: (north + south) / 2,
+                w: right - left,
+                h: south - north,
+              });
+          }
+        for (const [key, t] of visible)
+          if (!keep.has(key)) {
+            visible.delete(key);
+            release(t);
+          }
+      }
+      let show = false,
+        uploaded = false;
+      const pending = [];
+      for (const t of visible.values()) {
+        let added = false;
+        if (!uploaded && t.image) {
+          mount(t, t.image);
+          t.image = null;
+          added = uploaded = true;
+        }
+        if (t.plane) {
+          show = true;
+          t.plane.material.opacity = Flight.clamp((now - t.loaded) / 360, 0, 1);
+          if (outgoing.length && Math.abs(t.x - x) <= t.w / 2 && Math.abs(t.z - z) <= t.h / 2)
+            fadeAt = Math.min(fadeAt, t.loaded + 120);
+          // Feather at the perimeter in world coordinates, including shared edges.
+          if (moved || added) {
+            const { position, color } = t.plane.geometry.attributes;
+            for (let u = 0; u < position.count; u++) {
+              const d =
+                Math.hypot(t.x + position.getX(u) - lastX, t.z + position.getZ(u) - lastZ) / radius;
+              color.setW(u, 0.78 * Flight.clamp((1 - d) * 2.5, 0, 1));
+            }
+            color.needsUpdate = true;
+          }
+        } else if (!t.controller && !t.image && (!t.retryAt || now >= t.retryAt)) pending.push(t);
+      }
+      if (outgoing.length) {
+        const mix = Flight.clamp((now - fadeAt) / 360, 0, 1);
+        if (mix >= 1) for (const t of outgoing.splice(0)) release(t);
+        else {
+          show = true;
+          for (const t of outgoing) t.plane.material.opacity = t.opacity * (1 - mix);
+        }
+      }
+      if (credit.hidden === show) credit.hidden = !show;
+      if (navigator.onLine === false || now < retryAt || active >= parallel || !pending.length) return;
+      const distance = (t) => (t.x - x) ** 2 + (t.z - z) ** 2;
+      pending.sort((a, b) => distance(a) - distance(b));
+      for (const t of pending) {
+        if (active >= parallel) break;
+        load(t);
+      }
+    }
+    return update;
+  }
+  function init3D(host, data, stream, region) {
     const renderer = new T.WebGLRenderer({
       antialias: !low(),
       alpha: false,
       powerPreference: "high-performance",
     });
     renderer.toneMapping = T.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.1;
+    renderer.toneMappingExposure = 0.94;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = T.PCFSoftShadowMap;
+    const mobile = low();
     renderer.outputColorSpace = T.SRGBColorSpace;
     const view = renderer.domElement;
     let quality = 1,
@@ -284,9 +717,45 @@ const City = (() => {
     const scene = new T.Scene(),
       camera = new T.PerspectiveCamera(56, 1, 0.25, 6500);
     scene.add(camera);
-    scene.fog = new T.FogExp2(0xc4d9e8, 0.00075);
+    scene.fog = new T.FogExp2(0xb6cad6, 0.00075);
     const sun = new T.DirectionalLight(0xfff1dc, 2.4);
-    sun.position.set(110, 170, -84);
+    sun.castShadow = true;
+    const shadowSize = mobile ? 1024 : 2048;
+    sun.shadow.mapSize.set(shadowSize, shadowSize);
+    const extent = mobile ? 340 : 490;
+    Object.assign(sun.shadow.camera, {
+      left: -extent,
+      right: extent,
+      top: extent,
+      bottom: -extent,
+      near: 20,
+      far: 2600,
+    });
+    sun.shadow.camera.updateProjectionMatrix();
+    sun.shadow.bias = -0.00016;
+    sun.shadow.normalBias = 0.52;
+    sun.shadow.autoUpdate = false;
+    let dirtyShadow = true,
+      lastShadow = -Infinity;
+    scene.add(sun.target);
+    // Static casters allow us to reuse this map until new blocks enter the view.
+    function followSun(x, z, now) {
+      const q = mobile ? 40 : 24;
+      const a = Math.round(x / q) * q,
+        b = Math.round(z / q) * q;
+      if (!dirtyShadow && a === sun.target.position.x && b === sun.target.position.z) return;
+      if (
+        now - lastShadow < (mobile ? 175 : 96) &&
+        Math.hypot(x - sun.target.position.x, z - sun.target.position.z) < extent * 0.5
+      )
+        return;
+      sun.position.set(a + 704, 1088, b - 538);
+      sun.target.position.set(a, 0, b);
+      sun.shadow.needsUpdate = true;
+      lastShadow = now;
+      dirtyShadow = false;
+    }
+    const imagery = worldImagery(scene, renderer, region.center, mobile, stream);
     const skyLight = new T.HemisphereLight(0xdceeff, 0x5d6e58, 1.35);
     scene.add(skyLight, sun);
     function mesh(parent, shape, material, x = 0, y = 0, z = 0) {
@@ -336,31 +805,8 @@ const City = (() => {
     backing.renderOrder = -1;
     const windows = texture(facade());
     windows.wrapS = windows.wrapT = T.RepeatWrapping;
-    const topSheet = canvas(256),
-      topCtx = topSheet.getContext("2d");
-    topCtx.fillStyle = "#f8faf9";
-    topCtx.fillRect(0, 0, 256, 256);
-    for (let i = 0; i < 256; i += 32) {
-      topCtx.fillStyle = "#d9e1e4";
-      topCtx.fillRect(i, 0, 1, 256);
-      topCtx.fillRect(0, i, 256, 1);
-    }
-    for (const [x, z] of [
-      [31, 34],
-      [75, 34],
-      [118, 34],
-      [166, 135],
-    ]) {
-      topCtx.fillStyle = "#91a3ac";
-      topCtx.fillRect(x - 7, z + 6, 25, 25);
-      topCtx.fillStyle = "#d4d6d3";
-      topCtx.fillRect(x, z, 24, 24);
-      topCtx.fillStyle = "#627789";
-      topCtx.beginPath();
-      topCtx.arc(x + 12, z + 12, 8, 0, TAU);
-      topCtx.fill();
-    }
-    const roofMap = texture(topSheet);
+    const roofMap = texture(roofSurface());
+    windows.anisotropy = roofMap.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
     roofMap.wrapS = roofMap.wrapT = T.RepeatWrapping;
     const litWindows = texture(Surface.windows(rng(501), 32, 32));
     litWindows.wrapS = litWindows.wrapT = T.RepeatWrapping;
@@ -385,6 +831,11 @@ const City = (() => {
     const rand = rng(961);
     const wallColors = [0xfff2dc, 0xe3d8ca, 0xe9ebee, 0xd3e7ed, 0xe9ddc4, 0xdad1bc];
     const roofColors = [0xf6f3e2, 0xe3dbcf, 0xbcc9cb, 0xdba38a, 0xe8e1cf, 0xe1e0d6];
+    const groundMaterial = new T.MeshStandardMaterial({ roughness: 0.94, metalness: 0 });
+    function lightGround(ground, night) {
+      ground.emissive.setHex(night ? 0xfff5e9 : 0);
+      ground.emissiveIntensity = night ? 0.88 : 0;
+    }
     const tiles = new Set(),
       streets = new Map();
     function attach(data) {
@@ -392,16 +843,13 @@ const City = (() => {
       const land = terrain(data, low() ? 896 : 1408, true),
         [x, z, r, b] = data.bounds;
       const tex = texture(land.map);
-      tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
-      data.ground = mesh(
-        scene,
-        new T.PlaneGeometry(r - x, b - z),
-        plain(0xffffff, { map: tex, toneMapped: false }),
-        (x + r) / 2,
-        0,
-        (z + b) / 2,
-      );
+      tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+      const mat = groundMaterial.clone();
+      mat.map = mat.emissiveMap = tex;
+      lightGround(mat, data.lighting);
+      data.ground = mesh(scene, new T.PlaneGeometry(r - x, b - z), mat, (x + r) / 2, 0, (z + b) / 2);
       data.ground.rotation.x = -PI / 2;
+      data.ground.receiveShadow = true;
       if (data.streams.length || data.water.length) {
         data.waterSurface = mesh(
           scene,
@@ -450,6 +898,7 @@ const City = (() => {
       lastTileX = Infinity;
     }
     function release(data) {
+      dirtyShadow = true;
       scene.remove(data.ground);
       data.ground.geometry.dispose();
       data.ground.material.map.dispose();
@@ -473,22 +922,45 @@ const City = (() => {
         }
       }
     }
-    const traffic = new T.InstancedMesh(new T.BoxGeometry(2, 1.55, 4.9), lit(0xffffff), 650);
-    const lime = new T.Color();
-    traffic.frustumCulled = false;
+    const bodyShape = sedanGeometry([
+      [-2.33, 0.79, 0.23, 0.77],
+      [-1.9, 0.93, 0.18, 0.89],
+      [1.12, 0.94, 0.18, 0.85],
+      [2.05, 0.91, 0.2, 0.74],
+      [2.29, 0.76, 0.24, 0.59],
+    ]);
+    const cabinShape = sedanGeometry([
+      [-1.63, 0.83, 0.78, 0.87],
+      [-0.91, 0.77, 0.83, 1.39],
+      [0.32, 0.76, 0.81, 1.41],
+      [1.25, 0.82, 0.78, 0.83],
+    ]);
+    const traffic = new T.InstancedMesh(
+      bodyShape,
+      new T.MeshStandardMaterial({ roughness: 0.43, metalness: 0.3 }),
+      650,
+    );
+    const cabins = new T.InstancedMesh(
+      cabinShape,
+      new T.MeshStandardMaterial({ color: 0x34434e, roughness: 0.2, metalness: 0.38 }),
+      650,
+    );
+    const paintColor = new T.Color();
+    traffic.frustumCulled = cabins.frustumCulled = false;
     for (let i = 0; i < 650; i++)
       traffic.setColorAt(
         i,
-        lime.setHex([0xffffff, 0x28354b, 0xffae1b, 0xf6fafb, 0xf44b20, 0x3977b5][i % 6]),
+        paintColor.setHex([0xbfc3c4, 0x171a1f, 0x5d6165, 0x223447, 0x6b2a28, 0x9ea1a5][i % 6]),
       );
     const signals = new T.InstancedMesh(
-      new T.BoxGeometry(1.8, 0.67, 1.5),
+      new T.BoxGeometry(1.56, 0.32, 0.29),
       plain(0xffffff, { toneMapped: false }),
       1300,
     );
     signals.frustumCulled = false;
-    for (let i = 0; i < 1300; i++) signals.setColorAt(i, lime.setHex(i % 2 ? 0xff441c : 0xfff1b5));
-    scene.add(traffic, signals);
+    for (let i = 0; i < 1300; i++)
+      signals.setColorAt(i, paintColor.setHex(i % 2 ? 0xff441c : 0xfff1b5));
+    scene.add(traffic, cabins, signals);
     function trafficTick(x, z, t) {
       let n = 0;
       trafficLoop: for (const paths of streets.values())
@@ -496,20 +968,17 @@ const City = (() => {
           if (Math.abs(ax - x) > 620 || Math.abs(az - z) > 620) continue;
           const p = ((t * 10) / d + f) % 1,
             u = k === 1 ? p : 1 - p;
-          transform.position.set(
-            ax + u * dx - (2.6 * k * dz) / d,
-            0.96,
-            az + u * dz + (2.6 * k * dx) / d,
-          );
-          transform.rotation.set(0, Math.atan2(dx, dz), 0);
+          transform.position.set(ax + u * dx - (2.6 * k * dz) / d, 0, az + u * dz + (2.6 * k * dx) / d);
+          transform.rotation.set(0, Math.atan2(k * dx, k * dz), 0);
           transform.scale.set(1, 1, 1);
           transform.updateMatrix();
+          cabins.setMatrixAt(n, transform.matrix);
           traffic.setMatrixAt(n++, transform.matrix);
           if (signals.visible) {
             for (const side of [-1, 1]) {
               transform.position.x += (side * 2.22 * k * dx) / d;
               transform.position.z += (side * 2.22 * k * dz) / d;
-              transform.position.y = 1.35;
+              transform.position.y = 0.62;
               transform.updateMatrix();
               signals.setMatrixAt((n - 1) * 2 + (side < 0 ? 1 : 0), transform.matrix);
               transform.position.x -= (side * 2.22 * k * dx) / d;
@@ -520,25 +989,33 @@ const City = (() => {
         }
       signals.count = n * 2;
       signals.instanceMatrix.needsUpdate = signals.visible;
-      traffic.count = n;
+      cabins.count = traffic.count = n;
+      cabins.instanceMatrix.needsUpdate = true;
       traffic.instanceMatrix.needsUpdate = true;
     }
-    // Use one instanced, uneven canopy. Matching positions share an offset to avoid cracks.
-    const treeGeo = new T.IcosahedronGeometry(1, low() ? 1 : 2),
-      treeMat = new T.MeshLambertMaterial({ vertexColors: true });
-    const leaves = treeGeo.getAttribute("position"),
-      shades = [];
-    for (let i = 0; i < leaves.count; i++) {
-      const x = leaves.getX(i),
-        y = leaves.getY(i),
-        z = leaves.getZ(i);
-      const lobe = sin(x * 8 + y * 2) * cos(z * 7 - y * 3) + 0.5 * sin(z * 13 + x * 17 + y * 9);
-      const radius = 0.96 + 0.14 * lobe - 0.12 * y;
-      leaves.setXYZ(i, x * radius, y + 0.11 * lobe, z * radius);
-      const value = 0.61 + 0.32 * y + 0.21 * lobe;
-      shades.push(value, value, 0.92 * value);
+    const treeGeo = crownGeometry(),
+      trunkGeo = new T.CylinderGeometry(0.036, 0.075, 1.12, 6, 1, true);
+    trunkGeo.translate(0, 0.56, 0);
+    const bark = canvas(64, 128),
+      wood = bark.getContext("2d"),
+      barkRand = rng(42);
+    wood.fillStyle = "#594737";
+    wood.fillRect(0, 0, 64, 128);
+    for (let i = 0; i < 180; i++) {
+      wood.fillStyle = barkRand() < 0.6 ? "#382b204f" : "#ba977245";
+      wood.fillRect(barkRand() * 64, barkRand() * 128, 1 + barkRand() * 2, barkRand() * 65);
     }
-    treeGeo.setAttribute("color", new T.Float32BufferAttribute(shades, 3));
+    const trunkMat = lit(0xffffff, { map: texture(bark) });
+    const leaves = texture(foliage());
+    const treeMat = new T.MeshLambertMaterial({
+      map: leaves,
+      emissiveMap: leaves,
+      emissive: 0x344423,
+      alphaTest: 0.42,
+      side: T.DoubleSide,
+      shadowSide: T.DoubleSide,
+    });
+    const treePalette = [0x465b36, 0x364a2e, 0x55683d, 0x637345];
     const transform = new T.Object3D();
     function form(tile) {
       const group = new T.Group(),
@@ -560,10 +1037,16 @@ const City = (() => {
         const vertices = [];
         const colorIndex = Math.abs(17 * p[2] + 31 * p[3]) % 6;
         const top = tint.setHex(h >= 45 ? 0xcfe0e3 : roofColors[colorIndex]);
+        // Align the roof membrane with the building instead of the city grid.
+        const angle = Math.atan2(p[5] - p[3], p[4] - p[2]),
+          span = 45 + colorIndex * 5;
+        const ax = cos(angle) / span,
+          az = sin(angle) / span;
+        const roofUV = (x, z) => ruv.push(x * ax + z * az, z * ax - x * az);
         for (let j = 2; j < p.length; j += 2) {
           vertices.push(new T.Vector2(p[j], p[j + 1]));
           roof.push(p[j], h, p[j + 1]);
-          ruv.push(p[j] / 38, p[j + 1] / 38);
+          roofUV(p[j], p[j + 1]);
           rc.push(top.r, top.g, top.b);
         }
         const pitched =
@@ -604,7 +1087,7 @@ const City = (() => {
             const shade = 0.89 + 0.29 * Math.sin(Math.atan2(B.y - A.y, B.x - A.x) + 0.66);
             for (const q of face) {
               roof.push(q.x, h + (q === u || q === v ? rise : 0), q.y);
-              ruv.push(0.42, 0.46);
+              roofUV(q.x, q.y);
               rc.push(tintRoof.r * shade, tintRoof.g * shade, tintRoof.b * shade);
             }
             tri.push(first, first + 1, first + 2);
@@ -637,7 +1120,7 @@ const City = (() => {
             v0 = (Math.abs(p[3] * 17 - p[2]) % 32) / 4;
           uv.push(u0, v0, w + u0, v0, w + u0, v + v0, u0, v + v0);
           for (let k = 0; k < 4; k++) {
-            const light = shade * (k < 2 ? 0.61 : 1.04);
+            const light = shade * (k < 2 ? 0.44 : 1.02);
             color.push(paint.r * light, paint.g * light, paint.b * light);
           }
         }
@@ -650,25 +1133,30 @@ const City = (() => {
         if (tex) geo.setAttribute("uv", new T.Float32BufferAttribute(tex, 2));
         geo.setIndex(el);
         geo.computeVertexNormals();
-        mesh(group, geo, mat);
+        const batchMesh = mesh(group, geo, mat);
+        batchMesh.castShadow = batchMesh.receiveShadow = true;
       }
       batch(pos, idx, color, walls, uv);
       batch(roof, tri, rc, roofs, ruv);
       if (tile.trees.length) {
         const trees = new T.InstancedMesh(treeGeo, treeMat, tile.trees.length);
+        const trunks = new T.InstancedMesh(trunkGeo, trunkMat, tile.trees.length);
+        const variation = rng(tile.x * 273 + tile.z);
         tile.trees.forEach(([x, z, r], i) => {
-          transform.position.set(x, r * 0.95, z);
-          transform.rotation.set(0.1, rand() * TAU, 0.05);
-          transform.scale.set(r, r * (0.94 + rand() * 0.58), r * (0.78 + rand() * 0.32));
+          transform.position.set(x, 0, z);
+          transform.rotation.set(0, variation() * TAU, 0);
+          transform.scale.set(r, r * (0.86 + variation() * 0.49), r * (0.75 + variation() * 0.4));
           transform.updateMatrix();
+          trunks.setMatrixAt(i, transform.matrix);
           trees.setMatrixAt(i, transform.matrix);
-          trees.setColorAt(
-            i,
-            tint.setHex([0x637842, 0x405e3c, 0x506e39, 0x87934e][Math.floor(rand() * 4)]),
-          );
+          trees.setColorAt(i, tint.setHex(treePalette[Math.floor(variation() * treePalette.length)]));
         });
-        group.add(trees);
+        trunks.castShadow = trees.castShadow = true;
+        trees.receiveShadow = true;
+        tile.trunks = trunks;
+        group.add(trees, trunks);
       }
+      dirtyShadow = true;
       scene.add(group);
       tile.group = group;
     }
@@ -888,67 +1376,85 @@ const City = (() => {
       for (let i = -4; i <= 4; i++) box(wing, ivory, (i * span) / 9, 37, 0, 0.72, 62, 1.2);
       for (let j = 0; j < 13; j++) box(wing, 0xeadfbf, 0, 7 + j * 5, 0, span, 0.95, 1.25);
     }
+    const blurMap = texture(rotorBlur());
     const plane = makeDrone(false),
       ghost = makeDrone(true);
+    for (const landmark of [tower, stadium, palace, museum, hotel, nest, bazaar, milliy]) {
+      landmark.traverse((obj) => {
+        if (obj.isMesh && !obj.material.transparent) {
+          obj.castShadow = obj.receiveShadow = true;
+        }
+      });
+    }
     function makeDrone(isGhost) {
       const ship = group(scene),
         body = group(ship),
         rotors = [];
-      const dark = new T.MeshStandardMaterial({ color: 0x14181e, roughness: 0.42, metalness: 0.25 }),
-        white = new T.MeshStandardMaterial({
-          color: isGhost ? 0x33daff : 0xedf2f5,
-          roughness: 0.3,
-          metalness: 0.05,
+      const dark = new T.MeshStandardMaterial({ color: 0x1a1f26, roughness: 0.78, metalness: 0.19 }),
+        titanium = new T.MeshStandardMaterial({
+          color: isGhost ? 0x33daff : 0xb8c2cc,
+          roughness: 0.45,
+          metalness: 0.52,
         }),
         orange = new T.MeshStandardMaterial({
-          color: isGhost ? 0x19dafa : 0xff5914,
+          color: isGhost ? 0x19dafa : 0xc94a1c,
           roughness: 0.28,
           metalness: 0.6,
         });
-      const light = plain(isGhost ? 0x18edff : 0xdfff5a, { fog: false });
+      const light = plain(isGhost ? 0x18edff : 0xaad4d2, { fog: false });
       const glass = lit(0x16334d);
-      const hull = mesh(body, new T.SphereGeometry(1, 20, 12), material(white), 0, 0.02, -0.05);
+      const hull = mesh(body, new T.SphereGeometry(1, 20, 12), material(titanium), 0, 0.02, -0.05);
       hull.scale.set(0.72, 0.39, 1.25);
       box(body, dark, 0, -0.2, 0, 1.13, 0.38, 1.64);
-      const shell = mesh(body, new T.SphereGeometry(1, 24, 12), material(orange), 0, 0.19, -0.14);
+      const shell = mesh(body, new T.SphereGeometry(1, 24, 12), material(dark), 0, 0.19, -0.14);
       shell.scale.set(0.59, 0.34, 1.16);
       box(body, dark, 0, 0.5, -0.23, 0.34, 0.064, 0.71);
+      for (const k of [-1, 1]) {
+        box(body, orange, k * 0.585, 0.155, -0.28, 0.035, 0.066, 0.64);
+        box(body, titanium, k * 0.42, -0.22, -1.01, 0.065, 0.42, 0.33);
+        for (let j = 0; j < 6; j++)
+          box(body, dark, k * 0.68, 0.03, 0.13 + j * 0.064, 0.05, 0.145, 0.029);
+      }
       box(body, light, 0, 0.54, 0.01, 0.2, 0.025, 0.085);
       for (let j = 0; j < 4; j++) box(body, dark, 0, 0.428, 0.42 + j * 0.082, 0.51, 0.03, 0.036);
       box(body, dark, 0, -0.016, 0.98, 0.85, 0.29, 0.28);
-      box(body, light, 0, -0.02, 1.13, 0.68, 0.085, 0.05);
+      box(body, light, 0, -0.02, 1.13, 0.54, 0.038, 0.05);
       box(body, glass, 0, -0.24, -1.06, 0.78, 0.53, 0.51);
       cylinder(body, dark, 0, -0.26, -1.36, 0.25, 0.25, 0.22).rotation.x = PI / 2;
-      cylinder(body, 0x2684b6, 0, -0.26, -1.49, 0.174, 0.174, 0.055).rotation.x = PI / 2;
+      cylinder(body, 0x1c4155, 0, -0.26, -1.49, 0.174, 0.174, 0.055).rotation.x = PI / 2;
       for (const a of [-1, 1])
         for (const b of [-1, 1]) {
           const x = a * 1.58,
             z = b * 1.23;
           beam(body, dark, [0.28 * a, -0.16, 0.3 * b], [x, 0.03, z], 0.29);
-          beam(body, white, [0.37 * a, 0.015, 0.26 * b], [x, 0.15, z], 0.19);
+          beam(body, titanium, [0.37 * a, 0.015, 0.26 * b], [x, 0.15, z], 0.19);
           cylinder(body, dark, x, 0.02, z, 0.3, 0.21, 0.54);
-          cylinder(body, orange, x, 0.19, z, 0.32, 0.3, 0.21);
+          cylinder(body, orange, x, 0.21, z, 0.307, 0.307, 0.049);
           cylinder(body, light, x, -0.12, z, 0.26, 0.24, 0.09);
           cylinder(body, dark, x, 0.32, z, 0.21, 0.26, 0.14);
           const rotor = group(body, x, 0.44, z);
-          cylinder(rotor, white, 0, 0, 0, 0.115, 0.135, 0.16);
-          box(rotor, plain(0x102637, { transparent: true, opacity: 0.68 }), 0, 0, 0, 2.08, 0.04, 0.117);
-          for (const t of [-1, 1]) box(rotor, light, t * 0.96, 0, 0, 0.14, 0.05, 0.126);
+          cylinder(rotor, titanium, 0, 0, 0, 0.115, 0.135, 0.16);
+          box(
+            rotor,
+            plain(0x171d23, { transparent: true, opacity: 0.35, depthWrite: false }),
+            0,
+            0,
+            0,
+            2.08,
+            0.023,
+            0.095,
+          );
           mesh(
             rotor,
-            new T.RingGeometry(0.17, 1.04, 40),
-            plain(0xdffbff, { side: T.DoubleSide, transparent: true, opacity: 0.2, depthWrite: false }),
-          ).rotation.x = PI / 2;
-          mesh(
-            rotor,
-            new T.RingGeometry(1.008, 1.04, 40),
+            new T.PlaneGeometry(2.12, 2.12),
             plain(0xffffff, {
+              map: blurMap,
               side: T.DoubleSide,
               transparent: true,
-              opacity: 0.54,
               depthWrite: false,
+              toneMapped: false,
             }),
-          ).rotation.x = PI / 2;
+          ).rotation.x = -PI / 2;
           rotors.push(rotor);
         }
       const trails = [];
@@ -956,9 +1462,9 @@ const City = (() => {
         const plume = mesh(
           body,
           new T.ConeGeometry(0.14, 3, 9),
-          plain(0x56faff, {
+          plain(0xb7d4da, {
             transparent: true,
-            opacity: 0.78,
+            opacity: 0.22,
             blending: T.AdditiveBlending,
             depthWrite: false,
           }),
@@ -1023,6 +1529,8 @@ const City = (() => {
         const inside = Math.hypot(tile.x - x, tile.z - z) < (low() ? 1540 : 1990);
         if (inside && !tile.group) build.push(tile);
         if (tile.group) tile.group.visible = inside;
+        if (tile.trunks)
+          tile.trunks.visible = inside && Math.hypot(tile.x - x, tile.z - z) < (mobile ? 660 : 930);
       }
       const dist = (t) => (t.x - x) ** 2 + (t.z - z) ** 2;
       build.sort((a, b) => dist(a) - dist(b));
@@ -1093,8 +1601,11 @@ const City = (() => {
       if (lastNight === night) return;
       lastNight = night;
       skybox.material.map = night ? dusk : skyTex;
+      treeMat.emissiveIntensity = night ? 0.055 : 0.85;
+      renderer.toneMappingExposure = night ? 1.03 : 0.94;
+      dirtyShadow = true;
       scene.environmentIntensity = night ? 0.032 : 0.65;
-      scene.fog.color.setHex(night ? 0x202035 : 0xc4d9e8);
+      scene.fog.color.setHex(night ? 0x091322 : 0xb6cad6);
       scene.fog.density = night ? 0.00048 : 0.00061;
       sun.color.setHex(night ? 0x81adff : 0xfff1dc);
       sun.intensity = night ? 0.39 : 2.05;
@@ -1112,10 +1623,10 @@ const City = (() => {
         });
     }
     function towers(night) {
-      walls.emissive.setHex(night ? 0xfff3df : 0);
-      walls.emissiveIntensity = night ? 1.65 : 0;
-      curtain.emissive.setHex(night ? 0xd7f3ff : 0);
-      curtain.emissiveIntensity = night ? 2.1 : 0;
+      walls.emissive.setHex(night ? 0xffe5c8 : 0);
+      walls.emissiveIntensity = night ? 0.91 : 0;
+      curtain.emissive.setHex(night ? 0xffe8d2 : 0);
+      curtain.emissiveIntensity = night ? 1.06 : 0;
       towerIvory.emissive.setHex(night ? 0x276ba0 : 0);
       stadiumMetal.emissive.setHex(night ? 0x325080 : 0);
       dome.material.emissive.setHex(night ? 0x0f8292 : 0);
@@ -1137,6 +1648,7 @@ const City = (() => {
       if (best) {
         const tex = best.ground.material.map;
         tex.image = terrain(best, tex.image.width).map;
+        lightGround(best.ground.material, best.lighting);
         tex.needsUpdate = true;
       }
     }
@@ -1243,6 +1755,8 @@ const City = (() => {
       skybox.position.copy(camera.position);
       refreshSurface(camera.position.x, camera.position.z);
       visible(camera.position.x, camera.position.z);
+      imagery(camera.position.x, camera.position.z, camera.position.y, Surface.isNight());
+      followSun(camera.position.x, camera.position.z, now);
       trafficTick(camera.position.x, camera.position.z, t);
       renderer.render(scene, camera);
     }
@@ -1380,9 +1894,9 @@ const City = (() => {
           g.save();
           g.translate(ax, az);
           g.rotate(t * 23);
-          g.fillStyle = "#edf4ff";
+          g.fillStyle = "#b8c2cc";
           g.fillRect(-21, -2, 42, 4);
-          g.fillStyle = "#fc6524";
+          g.fillStyle = "#c94a1c";
           g.beginPath();
           g.arc(0, 0, 6, 0, TAU);
           g.fill();
@@ -1392,13 +1906,13 @@ const City = (() => {
       g.beginPath();
       g.ellipse(0, 2, 18, 37, 0, 0, TAU);
       g.fill();
-      g.fillStyle = "#ff6828";
+      g.fillStyle = "#1a1f26";
       g.beginPath();
       g.ellipse(0, 0, 15, 31, 0, 0, TAU);
       g.fill();
-      g.fillStyle = "#182535";
+      g.fillStyle = "#c94a1c";
       g.fillRect(-10, -24, 20, 14);
-      g.fillStyle = "#c8ff47";
+      g.fillStyle = "#b8c2cc";
       g.fillRect(-10, 20, 20, 4);
       g.restore();
     }
@@ -1413,7 +1927,7 @@ const City = (() => {
     const extras = { minimap, bounds: region.bounds, safeAltitude: stream.safeAltitude, region };
     if (typeof T !== "undefined" && typeof WebGL2RenderingContext !== "undefined") {
       try {
-        return { ...init3D(host, data, stream), ...extras };
+        return { ...init3D(host, data, stream, region), ...extras };
       } catch (e) {
         console.warn("WebGL2", e.message);
       }

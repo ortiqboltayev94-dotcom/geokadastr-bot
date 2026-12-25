@@ -1,5 +1,5 @@
 /* Copernicus Sentinel-2 L2A raster in the city's local metre grid.
-   Each image covers five by six map sectors. No satellite API at runtime. */
+   Each image covers five by six map sectors. Used as the local base even if online imagery is unavailable. */
 const Surface = (() => {
   const TAU = Math.PI * 2;
   const cache = new Map();
@@ -174,14 +174,14 @@ const Surface = (() => {
   function nightSky(rand) {
     const c = makeCanvas(2048, 1024),
       g = c.getContext("2d");
-    const sky = g.createLinearGradient(0, 195, 0, 535);
+    const sky = g.createLinearGradient(0, 195, 0, 526);
     for (const [f, color] of [
       [0, "#020717"],
       [0.39, "#0d142c"],
       [0.68, "#252844"],
       [0.88, "#604057"],
       [0.966, "#c26556"],
-      [1, "#202035"],
+      [1, "#091322"],
     ])
       sky.addColorStop(f, color);
     g.fillStyle = sky;
@@ -223,7 +223,7 @@ const Surface = (() => {
         const ridge = (0.5 - 0.5 * Math.cos(a + 0.4)) ** 3;
         g.lineTo(
           x,
-          512 +
+          506 +
             k * 3 -
             (3 + ridge * (14 - k * 4)) *
               (1 +
@@ -237,11 +237,11 @@ const Surface = (() => {
       g.fillStyle = ["#513750", "#372d48", "#24253a"][k];
       g.fill();
     }
-    const haze = g.createLinearGradient(0, 502, 0, 539);
-    haze.addColorStop(0, "#20203500");
-    haze.addColorStop(1, "#202035");
+    const haze = g.createLinearGradient(0, 497, 0, 515);
+    haze.addColorStop(0, "#09132200");
+    haze.addColorStop(1, "#091322");
     g.fillStyle = haze;
-    g.fillRect(0, 502, 2048, 56);
+    g.fillRect(0, 497, 2048, 62);
     return c;
   }
   function windows(rand, cols, rows) {
@@ -249,15 +249,15 @@ const Surface = (() => {
       g = c.getContext("2d");
     g.fillStyle = "#010205";
     g.fillRect(0, 0, c.width, c.height);
-    const colors = ["#ffe2aa", "#cde6ff", "#ffa152", "#ffcf95", "#ffeded", "#7bbbeb"];
+    const colors = ["#ffe4c0", "#ffcf91", "#ffd6a8", "#ffebca", "#e8c29a", "#ffdda4"];
     for (let y = 0; y < rows; y++) {
       let color = colors[Math.floor(rand() * colors.length)];
       for (let x = 0; x < cols; x++) {
         if (rand() < 0.35) color = colors[Math.floor(rand() * colors.length)];
-        if (rand() < 0.59) continue;
+        if (rand() < 0.73) continue;
         g.fillStyle = color;
-        g.globalAlpha = 0.23 + 0.77 * rand();
-        g.fillRect(x * 12 + 1, y * 16 + 3, 9, 8);
+        g.globalAlpha = 0.38 + 0.56 * rand();
+        g.fillRect(x * 12 + 2, y * 16 + 4, 8, 8);
         g.globalAlpha = 0.68;
         g.fillStyle = "#17253d";
         g.fillRect(x * 12 + 5, y * 16 + 3, 1, 8);

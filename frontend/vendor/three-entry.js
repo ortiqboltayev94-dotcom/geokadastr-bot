@@ -48,7 +48,7 @@ export {
   Clock,
   Object3D,
   OctahedronGeometry,
-  IcosahedronGeometry,
+  PCFSoftShadowMap,
   Texture,
   VideoTexture,
   RepeatWrapping,
